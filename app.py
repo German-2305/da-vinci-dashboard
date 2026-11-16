@@ -9,24 +9,21 @@ Ejecutar:  streamlit run app.py
 from __future__ import annotations
 
 import io
+import os
+import unicodedata
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-import requests
-from io import BytesIO
 from plotly.subplots import make_subplots
 
 # =====================================================
-# CONFIG
+# CONFIG (RUTA RELATIVA EN ONEDRIVE)
 # =====================================================
-URL_EXCEL = (
-    "https://newrestgroup-my.sharepoint.com/:x:/g/personal/almacen_lima5_newrest_eu/IQDMCYC2597RS4_uvH3npDsVAQ-A3cHtvq4xjfflz3oJ5x0?e=ZmNLdy"
-    "almacen_lima5_newrest_eu/"
-    "IQDMCYC2597RS4_uvH3npDsVAQ-A3cHtvq4xjfflz3oJ5x0"
-    "?download=1"
-)
+BASE_DIR = Path(__file__).resolve().parent.parent
+RUTA_EXCEL_LOCAL = BASE_DIR / "OUTPUT" / "TRAZABILIDAD_BASE.xlsx"
 MONEDA = "S/"
 
 # Parámetros fijos (ya no hay barra lateral)
@@ -54,8 +51,6 @@ st.set_page_config(
 )
 
 # ##### INICIO LÓGICA (sin Streamlit) #####
-import unicodedata
-
 NECESARIAS = [
     "SO Number", "SO Item Id", "SO Site", "SOE Site", "SO Family Name", "SO Group Name",
     "SO Suppliers", "PO Suppliers", "SO Delivery Date", "SO Creation Date",
@@ -197,7 +192,6 @@ def kpis(g: pd.DataFrame) -> dict:
         "brecha_e": of - rno_c,
         "lineas": len(g),
         "pedidos": g["Pedido"].nunique(),
-        # Cumplimiento por cantidad: suma de unidades atendidas / suma de unidades pedidas (sin distinguir unidad)
         "cq_c": g["RN_qc"].sum() / so_q if so_q > 0 else np.nan,
         "cq_d": g["OF_qc"].sum() / rn_q if rn_q > 0 else np.nan,
         "cq_e": g["RNO_qc"].sum() / of_q if of_q > 0 else np.nan,
@@ -271,6 +265,7 @@ def delta_html(actual: float, previo: float, tipo: str) -> str:
 def mes_label(ts: pd.Timestamp) -> str:
     return f"{MESES[ts.month - 1]} {ts.year}"
 
+
 # ----- Cumplimiento de proveedores (PO vs RN) -----
 TOL_PO = 0.001  # tolerancia para considerar "atendido" (0,1 %)
 
@@ -301,7 +296,6 @@ def construir_items_po(df: pd.DataFrame) -> pd.DataFrame:
     d = d[~prov.str.upper().str.contains(STOCK_PROPIO, na=False) & valida]
     d = d[d["PO Number"].notna() & d["PO Item Id"].notna()].copy()
 
-    # Una RN inválida no cuenta como atención
     if "RN Is Valid" in d.columns:
         inval = _es_falso(d["RN Is Valid"]) & d["RN Number"].notna()
         d.loc[inval, ["RN Received Quantity", "RN Total Price"]] = 0.0
@@ -318,7 +312,7 @@ def construir_items_po(df: pd.DataFrame) -> pd.DataFrame:
         d[n] = d[c].fillna("SIN DATO").astype(str) if c in d.columns else "SIN DATO"
 
     it = d.groupby(["PO Number", "PO Item Id"], sort=False).agg(
-        Proveedor=("Proveedor", "first"), Sitio=("Sitio", "first"),**{"Fecha PO": ("PO Delivery Date", "min")},
+        Proveedor=("Proveedor", "first"), Sitio=("Sitio", "first"), **{"Fecha PO": ("PO Delivery Date", "min")},
         Familia=("Familia", "first"), Grupo=("Grupo", "first"), Ítem=("Ítem", "first"),
         Unidad=("Unidad", "first"), Almacén=("Almacén", "first"),
         **{"Cant PO": ("PO Quantity", "sum"), "Monto PO": ("PO Total Price", "sum"),
@@ -344,7 +338,6 @@ def clasificar_items(it: pd.DataFrame, corte: pd.Timestamp) -> pd.DataFrame:
     it["% cumpl"] = frac
     it["Monto atendido"] = it["Monto PO"] * frac
     it["Monto pendiente"] = it["Monto PO"] - it["Monto atendido"]
-    # Días transcurridos desde la fecha de la PO para lo que sigue sin atender completo
     it["Días vencida"] = np.where(completo, np.nan, (corte - it["Fecha PO"]).dt.days).astype(float)
     return it
 
@@ -366,7 +359,6 @@ def resumir_pos(it: pd.DataFrame) -> pd.DataFrame:
     estado = np.select([(p + s) == 0, s == g["Ítems"]], ["Atendida", "Pendiente de atención"],
                        default="Atendida parcial")
     g["Estado PO"] = pd.Categorical(estado, categories=ESTADOS_PO, ordered=True)
-    # Por qué quedó parcial: ítems sin atender, ítems con menos cantidad, o ambas cosas
     g["Tipo de parcialidad"] = np.select(
         [(estado == "Atendida parcial") & (s > 0) & (p == 0),
          (estado == "Atendida parcial") & (s == 0) & (p > 0),
@@ -482,54 +474,32 @@ st.markdown(CSS, unsafe_allow_html=True)
 
 
 # =====================================================
-# CARGA (con caché)
+# CARGA (con caché local en OneDrive)
 # =====================================================
-
-@st.cache_data(ttl=3600, show_spinner="Cargando trazabilidad...")
-def cargar(origen_bytes: bytes | None, ruta: str | None, tope: bool):
-    origen = io.BytesIO(origen_bytes) if origen_bytes is not None else ruta
-    crudo = leer_excel(origen)
+@st.cache_data(ttl=3600, show_spinner="Cargando trazabilidad desde OneDrive...")
+def cargar(ruta: str, mtime: float, tope: bool):
+    crudo = leer_excel(ruta)
     lineas_, corte_ = consolidar(crudo, tope_linea=tope)
     return lineas_, corte_, construir_items_po(crudo)
 
-@st.cache_data(ttl=3600, show_spinner="Descargando Excel desde OneDrive...")
-def descargar_excel():
-
-    r = requests.get(
-        URL_EXCEL,
-        allow_redirects=True
-    )
-
-    st.write("Status:", r.status_code)
-    st.write("Content-Type:", r.headers.get("Content-Type"))
-    st.write("URL final:", r.url)
-
-    try:
-        st.code(r.text[:500])
-    except:
-        pass
-
-    r.raise_for_status()
-
-    return BytesIO(r.content)
-
 
 try:
+    if not RUTA_EXCEL_LOCAL.exists():
+        st.error(
+            f"No se encontró TRAZABILIDAD_BASE.xlsx en:\n{RUTA_EXCEL_LOCAL}\n\n"
+            f"Asegúrate de haber ejecutado el orquestador o trazabilidad_base.py primero."
+        )
+        st.stop()
 
-    archivo = descargar_excel()
-
+    ultima_modificacion = RUTA_EXCEL_LOCAL.stat().st_mtime
     lineas, corte_def, items_po = cargar(
-        archivo.getvalue(),
-        None,
+        str(RUTA_EXCEL_LOCAL),
+        ultima_modificacion,
         TOPE_LINEA
     )
 
 except Exception as e:
-
-    st.error(
-        f"No fue posible leer TRAZABILIDAD_BASE.xlsx desde OneDrive.\n\n{e}"
-    )
-
+    st.error(f"No fue posible leer TRAZABILIDAD_BASE.xlsx desde OneDrive.\n\n{e}")
     st.stop()
 
 corte = pd.Timestamp(corte_def).normalize()
@@ -646,7 +616,6 @@ def reporte_fill_rate():
 
     with st.container(key="card_filtros"):
         f1, f2, f3, f4, f5, f6 = st.columns([1.2, 1, 1.5, 1, 1, 1.2])
-        # El casillero se lee primero porque define las fechas y meses disponibles de los demás filtros
         with f6:
             st.markdown('<div style="height:1.75rem"></div>', unsafe_allow_html=True)
             solo_vencidas = st.checkbox(
@@ -664,7 +633,7 @@ def reporte_fill_rate():
         meses_base = sorted(g_base["Mes"].dropna().unique())
         opciones_mes = ["Todo el periodo"] + [mes_label(pd.Timestamp(m)) for m in reversed(meses_base)]
         mapa_mes = {mes_label(pd.Timestamp(m)): pd.Timestamp(m) for m in meses_base}
-        tag = int(solo_vencidas)  # las claves cambian con el casillero para que fecha y periodo se reinicien
+        tag = int(solo_vencidas)
 
         with f1:
             rango = st.date_input(
@@ -704,14 +673,14 @@ def reporte_fill_rate():
 
     if isinstance(rango, (tuple, list)):
         d_ini = rango[0]
-        d_fin = rango[1] if len(rango) == 2 else rango[0]  # con un solo clic se toma ese día
+        d_fin = rango[1] if len(rango) == 2 else rango[0]
     else:
         d_ini = d_fin = rango
 
     etiqueta = periodo
     if (d_ini, d_fin) != (f_min, f_max):
         g_p = g_p[(g_p["Entrega"].dt.date >= d_ini) & (g_p["Entrega"].dt.date <= d_fin)]
-        g_prev = None  # la comparación contra el mes anterior no aplica a un día o rango
+        g_prev = None
         etiqueta = f"{d_ini:%d/%m/%Y}" if d_ini == d_fin else f"{d_ini:%d/%m/%Y} – {d_fin:%d/%m/%Y}"
 
     if g_p.empty:
@@ -721,10 +690,8 @@ def reporte_fill_rate():
     K = kpis(g_p)
     KP = kpis(g_prev) if g_prev is not None else None
 
-
     def prev_val(k):
         return KP[k] if KP is not None else None
-
 
     # --- Encabezado ---
     partes = []
@@ -747,9 +714,8 @@ def reporte_fill_rate():
             unsafe_allow_html=True,
         )
 
-
     # =====================================================
-    # VENTANAS DE EFICIENCIA (se abren al hacer clic en el monto de RN, OF o RNO)
+    # VENTANAS DE EFICIENCIA
     # =====================================================
     def contenido_eficiencia(pref, sub, valor, meta, filas, ok, pend, nombre_ok, nombre_pend,
                              pie_df, pie_col, pie_val, pie_titulo, pie_vacio, tip_ok="", tip_pend=""):
@@ -772,14 +738,11 @@ def reporte_fill_rate():
             else:
                 pie(pie_df, pie_col, pie_val, f"{pref}_p")
 
-
     SUFIJO_TOPE = "; con tope por línea" if TOPE_LINEA else ""
-
 
     def tip_cantidad(atendidas, pedidas):
         return (f"Unidades {atendidas} ÷ unidades {pedidas}, sumando todas las líneas sin distinguir la unidad de medida"
                 f"{SUFIJO_TOPE}")
-
 
     @st.dialog("Eficiencia de compras · SO vs RN", width="large")
     def dlg_compras():
@@ -798,7 +761,6 @@ def reporte_fill_rate():
             t_ok, t_br,
         )
 
-
     @st.dialog("Eficiencia de despacho · RN vs OF", width="large")
     def dlg_despacho():
         ps = top_y_otros(resumen_por(g_p, "Sitio"), "Sitio", "Brecha despacho")
@@ -815,7 +777,6 @@ def reporte_fill_rate():
             ps, "Sitio", "Brecha despacho", "Stock por despachar por sitio", "Sin saldo por despachar en el periodo.",
             t_ok, t_br,
         )
-
 
     @st.dialog("Confirmación en operación · OF vs RNO", width="large")
     def dlg_confirmacion():
@@ -835,9 +796,8 @@ def reporte_fill_rate():
             t_ok, t_br,
         )
 
-
     # =====================================================
-    # FRANJA DE KPIs (clic en RN, OF o RNO para ver su eficiencia)
+    # FRANJA DE KPIs
     # =====================================================
     def kcol(col, icono, color, titulo, valor, delta, boton=None, ayuda=None):
         with col:
@@ -851,7 +811,6 @@ def reporte_fill_rate():
                 st.markdown(f'<div class="kitem"><div class="kval">{valor}</div></div>', unsafe_allow_html=True)
             st.markdown(f'<div class="kitem kdelta">{delta}</div>', unsafe_allow_html=True)
         return clic
-
 
     with st.container(key="card_kpis"):
         st.markdown(
@@ -876,7 +835,6 @@ def reporte_fill_rate():
     elif abre_e:
         dlg_confirmacion()
 
-
     # =====================================================
     # RANKING DE BRECHAS
     # =====================================================
@@ -884,7 +842,6 @@ def reporte_fill_rate():
     rd = resumen_por(base_dim(g_p, dim), dim)
     if dim == "Proveedor":
         st.caption("El análisis por proveedor excluye ALMACEN LIMA (despachos del stock); sus montos sí están en los totales.")
-
 
     def barras(d, col, valor, color, key, titulo):
         d = d[d[valor] > 0].sort_values(valor, ascending=False).head(10)
@@ -902,7 +859,6 @@ def reporte_fill_rate():
         st.markdown(f'<div class="ct">{titulo}</div>', unsafe_allow_html=True)
         grafico(fig, key)
 
-
     r1, r2, r3 = st.columns(3)
     with r1:
         with st.container(key="card_rank_compras"):
@@ -915,7 +871,7 @@ def reporte_fill_rate():
             barras(rd, dim, "Brecha confirmación", GREEN, "r_conf", f"Mayor saldo sin confirmar (OF − RNO) · Top 10 {dim}")
 
     # =====================================================
-    # TENDENCIAS (ignoran periodo y fecha, respetan familia, almacén y site)
+    # TENDENCIAS
     # =====================================================
     tm = resumen_por(g_ctx.dropna(subset=["Mes"]), "Mes").sort_values("Mes")
     etq = [mes_label(pd.Timestamp(m)) for m in tm["Mes"]]
@@ -957,7 +913,7 @@ def reporte_fill_rate():
             grafico(fig, "t_combo")
 
     # =====================================================
-    # TABLA DE DETALLE (con selector propio)
+    # TABLA DE DETALLE
     # =====================================================
     VISTAS_TABLA = {
         "Por sitio": "Sitio",
@@ -1071,7 +1027,6 @@ def reporte_fill_rate():
 
 # =====================================================
 # REPORTE 2: CUMPLIMIENTO PROVEEDORES (PO vs RN)
-# Estados: Atendida · Atendida parcial · Pendiente de atención
 # =====================================================
 def kpi_html(icono, color, titulo, valor, sub):
     return (f'<div class="kitem"><div class="kico" style="background:{color}22">{icono}</div>'
@@ -1081,7 +1036,7 @@ def kpi_html(icono, color, titulo, valor, sub):
 def reporte_proveedores():
     cont_hero = st.container(key="card_hero")
 
-    base = clasificar_items(items_po, corte)  # solo POs vencidas (PO Delivery Date <= corte)
+    base = clasificar_items(items_po, corte)
     if base.empty:
         st.warning("No hay POs vencidas para evaluar.")
         st.stop()
@@ -1110,12 +1065,11 @@ def reporte_proveedores():
                                      placeholder="Todos")
         with f6:
             sel_site = st.multiselect(
-            "SO Site",
-            sorted(base["Sitio"].dropna().unique()),
-            key="p_site",
-            placeholder="Todos"
+                "SO Site",
+                sorted(base["Sitio"].dropna().unique()),
+                key="p_site",
+                placeholder="Todos"
             )
-
 
     # --- Aplicación de filtros ---
     it_ctx = base
@@ -1136,7 +1090,7 @@ def reporte_proveedores():
         it_f = it_f[it_f["Mes"] == mapa_mes[periodo]]
     if isinstance(rango, (tuple, list)):
         d_ini = rango[0]
-        d_fin = rango[1] if len(rango) == 2 else rango[0]  # con un solo clic se toma ese día
+        d_fin = rango[1] if len(rango) == 2 else rango[0]
     else:
         d_ini = d_fin = rango
     etiqueta = periodo
@@ -1187,7 +1141,7 @@ def reporte_proveedores():
             with col:
                 st.markdown(kpi_html(ic, co, ti, va, su), unsafe_allow_html=True)
 
-    # --- Fila A: cumplimiento de POs, estado de POs, estado de ítems ---
+    # --- Fila A ---
     cnt_po = pos["Estado PO"].value_counts().reindex(ESTADOS_PO).fillna(0).astype(int)
     cnt_it = it_f["Estado ítem"].value_counts().reindex(ESTADOS_ITEM).fillna(0).astype(int)
 
@@ -1219,7 +1173,7 @@ def reporte_proveedores():
             donut_estados(list(cnt_it.index), list(cnt_it.values), [COL_ESTADO_ITEM[e] for e in cnt_it.index],
                           fmt_pct(K["p_items_at"], 0), "ítems atendidos", "pv_estado_item")
 
-    # --- Fila B: proveedores con más POs sin atender completas y mayor monto pendiente ---
+    # --- Fila B ---
     rp = resumen_proveedor(pos)
     b1, b2 = st.columns(2)
     with b1:
@@ -1259,7 +1213,7 @@ def reporte_proveedores():
             fig.update_xaxes(showgrid=True, gridcolor="#EEF1F4", showticklabels=False)
             grafico(fig, "pv_rank_monto")
 
-    # --- Fila C: tendencia mensual (ignora periodo y fecha; respeta proveedor, familia y almacén) ---
+    # --- Fila C ---
     pos_ctx = resumir_pos(it_ctx)
     tm = resumen_proveedor(pos_ctx, "Mes").sort_values("Mes")
     etq = [mes_label(pd.Timestamp(m)) for m in tm["Mes"]]
@@ -1295,7 +1249,7 @@ def reporte_proveedores():
             fig.update_yaxes(title="N° de POs", gridcolor="#EEF1F4")
             grafico(fig, "pv_estados_mes")
 
-    # --- Fila D: tabla por proveedor ---
+    # --- Fila D ---
     with st.container(key="card_p_tabla"):
         st.markdown('<div class="ct">Cumplimiento por proveedor</div>', unsafe_allow_html=True)
         tp = rp.sort_values(["Monto pendiente", "POs"], ascending=False).copy()
@@ -1321,7 +1275,7 @@ def reporte_proveedores():
         st.download_button("⬇️ Descargar tabla (Excel)", buf.getvalue(), "cumplimiento_por_proveedor.xlsx",
                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="p_dl_prov")
 
-    # --- Fila E: detalle de POs y de sus ítems ---
+    # --- Fila E ---
     with st.container(key="card_p_detalle"):
         st.markdown('<div class="ct">Detalle de POs</div>', unsafe_allow_html=True)
         sel_estado = st.multiselect(
@@ -1468,14 +1422,11 @@ def reporte_proveedores():
 
 
 # =====================================================
-# SELECTOR DE REPORTES (lista fija a la derecha)
+# SELECTOR DE REPORTES
 # =====================================================
 with st.sidebar:
-
     st.markdown("## 📑 Reportes")
-
     st.markdown("---")
-
     reporte = st.radio(
         "Reportes",
         REPORTES,
