@@ -2,18 +2,20 @@ import os
 from datetime import datetime
 import requests
 
-# Lee el enlace seguro desde los Secrets de GitHub Actions
-URL_SHAREPOINT = os.getenv("URL_SHAREPOINT")
+# Lee y limpia el enlace seguro desde los Secrets de GitHub Actions
+URL_SHAREPOINT = os.getenv("URL_SHAREPOINT", "").strip()
 
-# Directorio y nombre exacto que espera el script de procesamiento
 CARPETA_DESTINO = "DATA_FABRIK_LOCAL"
 NOMBRE_ARCHIVO = "Trazabilidad_Food-FB.xlsx"
 
 def copiar_archivo_sharepoint():
     print("Iniciando la descarga del archivo desde SharePoint (Newrest Group)...")
     
-    if not URL_SHAREPOINT:
-        raise ValueError("❌ No se encontró la variable de entorno URL_SHAREPOINT. Verifica tus Secrets en GitHub.")
+    # Validación clara si falta el secret
+    if not URL_SHAREPOINT or URL_SHAREPOINT == "***":
+        raise ValueError(
+            "❌ Error crítico: El secret URL_SHAREPOINT no está configurado o está vacío en GitHub Actions."
+        )
 
     os.makedirs(CARPETA_DESTINO, exist_ok=True)
     ruta_completa = os.path.join(CARPETA_DESTINO, NOMBRE_ARCHIVO)
