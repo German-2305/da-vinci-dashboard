@@ -389,11 +389,12 @@ def enviar_reportes_por_correo():
             msg.add_attachment(file_data, maintype="application", subtype="octet-stream", filename=file_name)
 
     try:
+        print("Conectando al servidor SMTP de Gmail...")
         with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
             smtp.login(remitente, password)
             smtp.send_message(msg)
-        print("¡Correo con los 4 reportes enviado exitosamente a OneDrive/Outlook!")
+        print("¡Correo con los 4 reportes enviado exitosamente!")
     except Exception as e:
-        print(f"Error al enviar el correo: {e}")
+        print(f"❌ Error detallado al enviar el correo: {e}")
 
 enviar_reportes_por_correo()
