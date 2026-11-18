@@ -70,7 +70,8 @@ if not SOURCE_FILE.exists():
 print("Leyendo Data_Fabric...")
 df = pd.read_excel(
     SOURCE_FILE,
-    sheet_name="Data_Fabric"
+    sheet_name="Data_Fabric",
+    engine="openpyxl"
 )
 
 print(f"Registros cargados: {len(df):,}")
