@@ -12,7 +12,7 @@ from pathlib import Path
 from openpyxl import load_workbook
 
 # ======================================================
-# CONFIGURACION DE RUTAS Y ENLACE DE DESCARGA
+# CONFIGURACION DE RUTAS Y ENLACE DE DESCARGA DIRECTA
 # ======================================================
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -37,8 +37,7 @@ REPORTE_FINAL_BASE = OUTPUT_DIR / "Resumen_Trazabilidad_Final.xlsx"
 REPORTE_FINAL_BI = OUTPUT_DIR / "Resumen_Trazabilidad_BI_Final.xlsx"
 
 # Enlace directo de descarga de tu OneDrive/SharePoint
-# (Se le añade '&download=1' al final para forzar la descarga del binario)
-URL_ONEDRIVE = "https://newrestgroup-my.sharepoint.com/:f:/g/personal/almacen_lima5_newrest_eu/IgC05N3Ij54bQpFtaCz653r8AQ0LFM1aQeFY3_GSJ496OgA?e=g7rbPl&download=1"
+URL_ONEDRIVE = "https://newrestgroup-my.sharepoint.com/:x:/g/personal/almacen_lima5_newrest_eu/IQAsGUutlPoUT5ZHu5ON89N4AVdxJO1EDGSUeuQQXIPFACU?e=EkMiXE&download=1"
 
 # ======================================================
 # DESCARGA AUTOMÁTICA EN LA CARPETA DATA
@@ -239,113 +238,4 @@ def generar_y_formatear_trazabilidad(df_comun, modo, archivo_salida_base, archiv
     df = df.sort_values(by=["SO Item Name", "SO Number", "OF Quantity"], ascending=[True, True, False])
 
     columnas_of = [
-        "OF Number", "OF Date", "OF Creation Date", "OF Site From", "OF Site To", "OF Valid", "OF Validation Date", "OF Item Id", "OF Family Name", "OF Group Name", "OF Item Name", "OF Quantity", "OF Total Price", "OF Tax Amount", "OF Total Price Tax", "OF Product Active"
-    ]
-    mask_of_cero = pd.to_numeric(df["OF Quantity"], errors="coerce").fillna(0) == 0
-    for col in columnas_of:
-        if col in df.columns:
-            df[col] = df[col].astype("object")
-            df.loc[mask_of_cero, col] = ""
-
-    df = df.fillna("")
-
-    def depurar_duplicados(df, campo_documento, campo_item, campo_qty, campo_total, nombre_dep):
-        registros_validos = (df[campo_documento].astype(str).str.strip() != "") & (df[campo_item].astype(str).str.strip() != "")
-        duplicados = registros_validos & df.duplicated(subset=[campo_documento, campo_item], keep="first")
-        df.loc[duplicados & (df[campo_qty].astype(str).str.strip() != ""), campo_qty] = 0
-        df.loc[duplicados & (df[campo_total].astype(str).str.strip() != ""), campo_total] = 0
-        return df
-
-    df = depurar_duplicados(df, "SO Number", "SO Item Id", "SO Quantity", "SO Total Price", "SO")
-    df = depurar_duplicados(df, "SOE Number", "SOE Item Id", "SOE Quantity", "SOE Total Price", "SOE")
-    df = depurar_duplicados(df, "PO Number", "PO Item Id", "PO Quantity", "PO Total Price", "PO")
-    df = depurar_duplicados(df, "RN Number", "RN Item Id", "RN Received Quantity", "RN Total Price", "RN")
-    df = depurar_duplicados(df, "OF Number", "OF Item Id", "OF Quantity", "OF Total Price", "OF")
-
-    def repartir_rno_por_of(df_sub):
-        doc = df_sub["RNO Number"].astype(str).str.strip()
-        item = df_sub["RNO Item Id"].astype(str).str.strip()
-        validos = (doc != "") & (item != "")
-        primera = validos & ~df_sub.duplicated(subset=["RNO Number", "RNO Item Id"], keep="first")
-        claves = [df_sub["RNO Number"], df_sub["RNO Item Id"]]
-        pares = [("RNO Received Quantity", "OF Quantity"), ("RNO Total Price", "OF Total Price")]
-        
-        for campo_rno, campo_of in pares:
-            rno = pd.to_numeric(df_sub[campo_rno], errors="coerce").fillna(0)
-            peso = pd.to_numeric(df_sub[campo_of], errors="coerce").fillna(0).where(validos, 0)
-            total_doc = rno.where(validos).groupby(claves).transform("first")
-            suma_peso = peso.groupby(claves).transform("sum")
-            reparto = total_doc * peso / suma_peso.where(suma_peso > 0)
-            nuevo = reparto.where(validos & (suma_peso > 0), rno.where(primera, 0))
-            con_valor = validos & (df_sub[campo_rno].astype(str).str.strip() != "")
-            df_sub[campo_rno] = df_sub[campo_rno].astype("object")
-            df_sub.loc[con_valor, campo_rno] = nuevo[con_valor].values
-        return df_sub
-
-    df = repartir_rno_por_of(df)
-
-    so_qty = pd.to_numeric(df["SO Quantity"], errors="coerce").fillna(0)
-    soe_qty = pd.to_numeric(df["SOE Quantity"], errors="coerce").fillna(0)
-    po_qty = pd.to_numeric(df["PO Quantity"], errors="coerce").fillna(0)
-    rn_qty = pd.to_numeric(df["RN Received Quantity"], errors="coerce").fillna(0)
-    of_qty = pd.to_numeric(df["OF Quantity"], errors="coerce").fillna(0)
-    rno_qty = pd.to_numeric(df["RNO Received Quantity"], errors="coerce").fillna(0)
-
-    filas_sin_movimiento = (so_qty == 0) & (soe_qty == 0) & (po_qty == 0) & (rn_qty == 0) & (of_qty == 0) & (rno_qty == 0)
-    df = df.loc[~filas_sin_movimiento].copy()
-
-    mask_almacen_lima = df["PO Suppliers"].astype(str).str.upper().str.contains("ALMACEN LIMA", na=False) & df["OF Number"].astype(str).str.strip().ne("")
-    if mask_almacen_lima.sum() > 0:
-        origen_qty = pd.to_numeric(df.loc[mask_almacen_lima, "OF Quantity"], errors="coerce")
-        origen_total = pd.to_numeric(df.loc[mask_almacen_lima, "OF Total Price"], errors="coerce")
-        df.loc[mask_almacen_lima, "RN Received Quantity"] = origen_qty.values
-        df.loc[mask_almacen_lima, "RN Total Price"] = origen_total.values
-
-    df = df[COLUMNAS_FINALES]
-
-    # 1. Guardar reporte base intermedio
-    df.to_excel(archivo_salida_base, index=False)
-    print(f"Reporte base guardado: {archivo_salida_base}")
-
-    # 2. Aplicar plantilla corporativa con tablas dinámicas y formato
-    if PLANTILLA_REPORTE.exists():
-        print(f"Aplicando plantilla corporativa para {nombre}...")
-        wb = load_workbook(PLANTILLA_REPORTE)
-        
-        if "RptTrazabilidad" in wb.sheetnames:
-            ws = wb["RptTrazabilidad"]
-            max_row = ws.max_row
-            if max_row >= 2:
-                for row in ws.iter_rows(min_row=2, max_row=max_row, min_col=1, max_col=ws.max_column):
-                    for cell in row:
-                        cell.value = None
-                        
-            for col_idx, col_name in enumerate(df.columns, 1):
-                ws.cell(row=1, column=col_idx, value=col_name)
-                
-            for row_idx, row_data in enumerate(df.values, 2):
-                for col_idx, val in enumerate(row_data, 1):
-                    ws.cell(row=row_idx, column=col_idx, value=val)
-                    
-            wb.save(archivo_final)
-            print(f"Reporte final formateado en OUTPUT: {archivo_final} ({len(df):,} registros)")
-        else:
-            print("Advertencia: No se encontró la pestaña 'RptTrazabilidad'. Guardando plano.")
-            df.to_excel(archivo_final, index=False)
-    else:
-        print(f"Aviso: No se encontró la plantilla en {PLANTILLA_REPORTE}. Guardando plano.")
-        df.to_excel(archivo_final, index=False)
-
-# ======================================================
-# EJECUCIÓN GENERAL
-# ======================================================
-
-REPORTES_A_GENERAR = [
-    ("BASE", OUTPUT_FILE,    REPORTE_FINAL_BASE, "TRAZABILIDAD_BASE"),
-    ("BI",   OUTPUT_FILE_BI, REPORTE_FINAL_BI,   "TRAZABILIDAD BASE BI")
-]
-
-for modo, archivo_base, archivo_final, nombre in REPORTES_A_GENERAR:
-    generar_y_formatear_trazabilidad(df, modo, archivo_base, archivo_final, nombre)
-
-print("\n¡Proceso completo de descarga, procesamiento e inyección finalizado con éxito!")
+        "OF Number", "OF Date", "OF Creation Date", "OF Site From", "OF Site To", "OF Valid", "OF Validation Date", "OF Item Id", "OF Family Name", "OF Group Name", "OF Item Name", "OF Quantity", "OF Total Price", "OF Tax Amount", "OF
