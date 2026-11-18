@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+import unicodedata
 
 import numpy as np
 import pandas as pd
@@ -26,19 +27,17 @@ ARCHIVO = OUTPUT_DIR / "TRAZABILIDAD_BASE.xlsx"
 
 MONEDA = "S/"
 
-# Parámetros fijos (ya no hay barra lateral)
-META_COMPRAS = 95        # % meta Fill Rate de compras
-META_DESPACHO = 95       # % meta eficiencia de despacho
-META_CONFIRMACION = 95   # % meta confirmación en operación
-META_PROVEEDORES = 95    # % meta de POs atendidas completas
+META_COMPRAS = 95
+META_DESPACHO = 95
+META_CONFIRMACION = 95
+META_PROVEEDORES = 95
 REPORTES = ["Fill rate - Trazabilidad", "Cumplimiento Proveedores"]
-TOPE_LINEA = True        # un exceso en una línea no compensa el faltante de otra
-SOLO_VENCIDAS_DEFECTO = True  # valor inicial del casillero "Solo entregas vencidas"
+TOPE_LINEA = True
+SOLO_VENCIDAS_DEFECTO = True
 
-# Paleta tomada del dashboard de referencia
 NAVY, RED, STEEL, PINK, GREEN = "#1F5C85", "#E8434B", "#7FA3BA", "#F4898D", "#2E9E6B"
 AMBAR, SLATE, DARKRED = "#F2B84B", "#4A5A6A", "#B3262E"
-COLOR_MENU = "#D3E1EE"   # fondo de la columna izquierda de reportes (distinto al fondo del dashboard)
+COLOR_MENU = "#D3E1EE"
 PALETA = [NAVY, RED, STEEL, PINK, "#9AA5B1"]
 INK, MUTED = "#1E2B3A", "#6B7A8C"
 
@@ -49,20 +48,16 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# ##### INICIO LÓGICA (sin Streamlit) #####
-import unicodedata
-
 NECESARIAS = [
     "SO Number", "SO Item Id", "SO Site", "SOE Site", "SO Family Name", "SO Group Name",
     "SO Suppliers", "PO Suppliers", "SO Delivery Date", "SO Creation Date",
     "RN Delivery Date", "OF Date", "RNO Delivery Date", "RNO Number", "RNO Item Id",
     "SO Total Price", "PO Total Price", "RN Total Price", "OF Total Price", "RNO Total Price",
     "SO Quantity", "RN Received Quantity", "OF Quantity", "RNO Received Quantity",
-    # Reporte de cumplimiento de proveedores (PO vs RN)
     "PO Number", "PO Item Id", "PO Quantity", "PO Delivery Date", "PO Valid", "RN Number", "RN Is Valid",
     "PO Family Name", "PO Group Name", "PO Item Name", "PO Packing Unit",
 ]
-STOCK_PROPIO = "ALMACEN LIMA"  # proveedor que representa despachos del stock del almacén
+STOCK_PROPIO = "ALMACEN LIMA"
 MONTOS = ["SO Total Price", "PO Total Price", "RN Total Price", "OF Total Price", "RNO Total Price"]
 CANTIDADES = ["SO Quantity", "RN Received Quantity", "OF Quantity", "RNO Received Quantity"]
 FECHAS = ["SO Delivery Date", "SO Creation Date", "RN Delivery Date", "OF Date", "RNO Delivery Date"]
@@ -73,22 +68,16 @@ def _norm(x) -> str:
 
 
 def es_almacen_como_sitio(serie: pd.Series) -> pd.Series:
-    """Sitios que en realidad son los almacenes (p. ej. NEWREST ALMACEN LIMA / AREQUIPA): se eliminan del análisis."""
     mapa = {v: _norm(v) for v in serie.dropna().unique()}
     n = serie.map(mapa).fillna("")
     return n.str.contains("NEWREST", na=False) & n.str.contains("ALMACEN", na=False)
 
 
 def leer_excel(origen) -> pd.DataFrame:
-    # Solo se leen las columnas necesarias: acelera mucho la carga (110 columnas en el archivo)
     return pd.read_excel(origen, usecols=lambda c: str(c).strip() in NECESARIAS)
 
 
 def consolidar(df: pd.DataFrame, tope_linea: bool = True):
-    """
-    Una fila por línea (SO Number + SO Item Id).
-    Devuelve (lineas, fecha_corte_por_defecto).
-    """
     df = df.copy()
     df.columns = [str(c).strip() for c in df.columns]
 
@@ -100,11 +89,8 @@ def consolidar(df: pd.DataFrame, tope_linea: bool = True):
         if c in df.columns:
             df[c] = pd.to_datetime(df[c], errors="coerce")
 
-    # Los almacenes NO se analizan como sitios
     df = df[~es_almacen_como_sitio(df["SO Site"])].copy()
 
-    # Un mismo RNO (RNO Number + RNO Item Id) puede confirmar varios OF de líneas SO distintas, pero la base
-    # deja todo su monto en la primera fila. Se reparte entre las filas del RNO en proporción a su OF.
     if "RNO Number" in df.columns and "RNO Item Id" in df.columns:
         clave = [df["RNO Number"], df["RNO Item Id"]]
         tiene = df["RNO Number"].notna() & df["RNO Item Id"].notna()
@@ -116,7 +102,6 @@ def consolidar(df: pd.DataFrame, tope_linea: bool = True):
             df[col_rno] = np.where(tiene & (suma_peso > 0), reparto, df[col_rno])
             df[col_rno] = np.nan_to_num(df[col_rno].astype(float))
 
-    # Proveedor: el de la OC; si falta, el del pedido
     if "PO Suppliers" in df.columns and "SO Suppliers" in df.columns:
         df["Proveedor"] = df["PO Suppliers"].fillna(df["SO Suppliers"])
     elif "PO Suppliers" in df.columns:
@@ -124,10 +109,8 @@ def consolidar(df: pd.DataFrame, tope_linea: bool = True):
     else:
         df["Proveedor"] = df.get("SO Suppliers", "SIN PROVEEDOR")
     df["Proveedor"] = df["Proveedor"].fillna("SIN PROVEEDOR").astype(str)
-    # Despachos del stock propio: suman en los montos, pero no se analizan como un proveedor más
     df["Es_stock"] = df["Proveedor"].str.upper().str.contains(STOCK_PROPIO, na=False)
 
-    # Almacén de origen (SOE Site): LIMA / AREQUIPA
     if "SOE Site" in df.columns:
         alm = df["SOE Site"].fillna("SIN DATO").astype(str).str.upper()
     else:
@@ -161,7 +144,6 @@ def consolidar(df: pd.DataFrame, tope_linea: bool = True):
     for c in ["SO", "PO", "RN", "OF", "RNO", "SO_q", "RN_q", "OF_q", "RNO_q"]:
         g[c] = g[c].clip(lower=0)
 
-    # Cumplimiento valorizado por línea (con tope al 100% para que un exceso no tape un faltante)
     if tope_linea:
         g["RN_c"] = np.minimum(g["RN"], g["SO"])
         g["OF_c"] = np.minimum(g["OF"], g["RN"])
@@ -193,7 +175,6 @@ def kpis(g: pd.DataFrame) -> dict:
         "brecha_e": of - rno_c,
         "lineas": len(g),
         "pedidos": g["Pedido"].nunique(),
-        # Cumplimiento por cantidad: suma de unidades atendidas / suma de unidades pedidas (sin distinguir unidad)
         "cq_c": g["RN_qc"].sum() / so_q if so_q > 0 else np.nan,
         "cq_d": g["OF_qc"].sum() / rn_q if rn_q > 0 else np.nan,
         "cq_e": g["RNO_qc"].sum() / of_q if of_q > 0 else np.nan,
@@ -214,7 +195,6 @@ def resumen_por(g: pd.DataFrame, col: str) -> pd.DataFrame:
 
 
 def base_dim(g: pd.DataFrame, col: str) -> pd.DataFrame:
-    """El stock propio (ALMACEN LIMA) no se analiza como proveedor."""
     return g[~g["Es_stock"]] if col == "Proveedor" else g
 
 
@@ -243,12 +223,10 @@ def fmt_pct(x: float, dec: int = 1) -> str:
 
 
 def pct_de(valor: float, base: float, nombre: str) -> str:
-    """Texto del comentario: qué % representa un valorizado respecto de su base."""
     return f"{valor / base * 100:.1f}% del {nombre}" if base and base > 0 else ""
 
 
 def delta_html(actual: float, previo: float, tipo: str) -> str:
-    """tipo='pct' -> variación relativa; tipo='pp' -> puntos porcentuales."""
     if previo is None or pd.isna(actual) or pd.isna(previo):
         return '<span class="dl dl-n">&nbsp;</span>'
     if tipo == "pct":
@@ -267,9 +245,8 @@ def delta_html(actual: float, previo: float, tipo: str) -> str:
 def mes_label(ts: pd.Timestamp) -> str:
     return f"{MESES[ts.month - 1]} {ts.year}"
 
-# ----- Cumplimiento de proveedores (PO vs RN) -----
-TOL_PO = 0.001  # tolerancia para considerar "atendido" (0,1 %)
 
+TOL_PO = 0.001
 ESTADOS_ITEM = ["Atendido", "Atendido parcial", "Pendiente de atención"]
 ESTADOS_PO = ["Atendida", "Atendida parcial", "Pendiente de atención"]
 
@@ -279,10 +256,6 @@ def _es_falso(serie: pd.Series) -> pd.Series:
 
 
 def construir_items_po(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Una fila por ítem de PO (PO Number + PO Item Id) con lo pedido (PO) y lo recibido en almacén (RN).
-    Excluye los despachos del stock propio (ALMACEN LIMA) y las POs inválidas.
-    """
     d = df.copy()
     d.columns = [str(c).strip() for c in d.columns]
     for c in ["PO Quantity", "PO Total Price", "RN Received Quantity", "RN Total Price"]:
@@ -296,7 +269,6 @@ def construir_items_po(df: pd.DataFrame) -> pd.DataFrame:
     d = d[~prov.str.upper().str.contains(STOCK_PROPIO, na=False) & valida]
     d = d[d["PO Number"].notna() & d["PO Item Id"].notna()].copy()
 
-    # Una RN inválida no cuenta como atención
     if "RN Is Valid" in d.columns:
         inval = _es_falso(d["RN Is Valid"]) & d["RN Number"].notna()
         d.loc[inval, ["RN Received Quantity", "RN Total Price"]] = 0.0
@@ -313,19 +285,27 @@ def construir_items_po(df: pd.DataFrame) -> pd.DataFrame:
         d[n] = d[c].fillna("SIN DATO").astype(str) if c in d.columns else "SIN DATO"
 
     it = d.groupby(["PO Number", "PO Item Id"], sort=False).agg(
-        Proveedor=("Proveedor", "first"), **{"Fecha PO": ("PO Delivery Date", "min")},
-        Familia=("Familia", "first"), Grupo=("Grupo", "first"), Ítem=("Ítem", "first"),
-        Unidad=("Unidad", "first"), Almacén=("Almacén", "first"),
-        **{"Cant PO": ("PO Quantity", "sum"), "Monto PO": ("PO Total Price", "sum"),
-           "Cant RN": ("RN Received Quantity", "sum"), "Monto RN": ("RN Total Price", "sum"),
-           "F primera RN": ("_f_rn", "min"), "F última RN": ("_f_rn", "max")},
+        Proveedor=("Proveedor", "first"),
+        **{
+            "Fecha PO": ("PO Delivery Date", "min"),
+            "Familia": ("Familia", "first"),
+            "Grupo": ("Grupo", "first"),
+            "Ítem": ("Ítem", "first"),
+            "Unidad": ("Unidad", "first"),
+            "Almacén": ("Almacén", "first"),
+            "Cant PO": ("PO Quantity", "sum"),
+            "Monto PO": ("PO Total Price", "sum"),
+            "Cant RN": ("RN Received Quantity", "sum"),
+            "Monto RN": ("RN Total Price", "sum"),
+            "F primera RN": ("_f_rn", "min"),
+            "F última RN": ("_f_rn", "max")
+        }
     ).reset_index().rename(columns={"PO Number": "PO", "PO Item Id": "Item Id"})
     it["Mes"] = it["Fecha PO"].dt.to_period("M").dt.to_timestamp()
     return it
 
 
 def clasificar_items(it: pd.DataFrame, corte: pd.Timestamp) -> pd.DataFrame:
-    """Evalúa cada ítem de las POs ya vencidas (PO Delivery Date <= corte) según lo recibido (RN)."""
     it = it[it["Fecha PO"] <= corte].copy()
     completo = it["Cant RN"] >= it["Cant PO"] * (1 - TOL_PO)
     parcial = (it["Cant RN"] > 0) & ~completo
@@ -339,20 +319,31 @@ def clasificar_items(it: pd.DataFrame, corte: pd.Timestamp) -> pd.DataFrame:
     it["% cumpl"] = frac
     it["Monto atendido"] = it["Monto PO"] * frac
     it["Monto pendiente"] = it["Monto PO"] - it["Monto atendido"]
-    # Días transcurridos desde la fecha de la PO para lo que sigue sin atender completo
     it["Días vencida"] = np.where(completo, np.nan, (corte - it["Fecha PO"]).dt.days).astype(float)
     return it
 
 
 def resumir_pos(it: pd.DataFrame) -> pd.DataFrame:
-    """Una fila por PO con su estado global (¿se atendió el N° de PO completo?)."""
     e = it["Estado ítem"].astype(str)
     t = it.assign(_a=(e == "Atendido").astype(int), _p=(e == "Atendido parcial").astype(int),
                   _s=(e == "Pendiente de atención").astype(int))
     g = t.groupby("PO", sort=False).agg(
-        Proveedor=("Proveedor", "first"), **{"Fecha PO": ("Fecha PO", "first")}, Almacén=("Almacén", "first"),
-        Mes=("Mes", "first"), Ítems=("Item Id", "size"),
-        **{"Ítems atendidos": ("_a", "sum"), "Ítems parciales": ("_p", "sum"), "Ítems pendientes": ("_s", "sum"),
-           "Cant PO": ("Cant PO", "sum"), "Cant atendida": ("Cant atendida", "sum"),
-           "Monto PO": ("Monto PO", "sum"), "Monto atendido": ("Monto atendido", "sum"),
-           "Monto pendiente": ("Monto pendiente", "sum"), "Días vencida": ("Días vencida", "max")},
+        Proveedor=("Proveedor", "first"),
+        **{
+            "Fecha PO": ("Fecha PO", "first"),
+            "Almacén": ("Almacén", "first"),
+            "Mes": ("Mes", "first"),
+            "Ítems": ("Item Id", "size"),
+            "Ítems atendidos": ("_a", "sum"),
+            "Ítems parciales": ("_p", "sum"),
+            "Ítems pendientes": ("_s", "sum"),
+            "Cant PO": ("Cant PO", "sum"),
+            "Cant atendida": ("Cant atendida", "sum"),
+            "Monto PO": ("Monto PO", "sum"),
+            "Monto atendido": ("Monto atendido", "sum"),
+            "Monto pendiente": ("Monto pendiente", "sum"),
+            "Días vencida": ("Días vencida", "max")
+        }
+    ).reset_index()
+    p, s = g["Ítems parciales"], g["Ítems pendientes"]
+    estado = np.select([(p + s) ==
