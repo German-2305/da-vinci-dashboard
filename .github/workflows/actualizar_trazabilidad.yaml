@@ -2,12 +2,16 @@ name: Automatizacion Trazabilidad Food-FB
 
 on:
   workflow_dispatch:
-  # schedule:
-  #   - cron: '15 9 * * *'  # Ejecuta todos los días a las 09:15 AM
+  schedule:
+    - cron: '15 9 * * *'  # Ejecuta todos los días a las 09:15 AM
 
 jobs:
   run-pipeline:
     runs-on: ubuntu-latest
+
+    # Permisos explícitos de lectura y escritura para el bot
+    permissions:
+      contents: write
 
     steps:
       # 1. Descargar el código del repositorio
@@ -26,11 +30,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install pandas requests openpyxl
 
-      # 4. Ejecutar el script de procesamiento
+      # 4. Ejecutar el script de procesamiento y descarga desde OneDrive
       - name: Ejecutar script de procesamiento
         run: python procesar_trazabilidad.py
 
-      # 5. GUARDAR Y DEVOLVER LOS ARCHIVOS A GITHUB (Para que pasen a tu OneDrive local)
+      # 5. Guardar y devolver los archivos a GitHub (para sincronizar con OneDrive local)
       - name: Subir resultados generados al repositorio
         run: |
           git config --global user.name "GitHub Actions Bot"
