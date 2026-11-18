@@ -359,20 +359,16 @@ print("\n¡Proceso completo de descarga, procesamiento e inyección finalizado c
 # ENVÍO AUTOMÁTICO POR CORREO (PUENTE HACIA POWER AUTOMATE)
 # ======================================================
 
+import zipfile
+
 def enviar_reportes_por_correo():
     remitente = os.environ.get("MAIL_REMITENTE")
     password = os.environ.get("MAIL_PASSWORD")
-    destinatario = "gmaldonadob.21@gmail.com"
+    destinatario = "almacen.lima5@newrest.eu"
 
     if not remitente or not password:
         print("Aviso: No se configuraron las credenciales de correo en las variables de entorno. Omitiendo envío.")
         return
-
-    msg = EmailMessage()
-    msg['Subject'] = "Reportes Automáticos de Trazabilidad listos"
-    msg['From'] = remitente
-    msg['To'] = destinatario
-    msg.set_content("Hola, adjunto los 4 reportes de trazabilidad actualizados automáticamente desde la nube.")
 
     archivos = [
         OUTPUT_DIR / "Resumen_Trazabilidad_Final.xlsx",
@@ -381,19 +377,34 @@ def enviar_reportes_por_correo():
         OUTPUT_DIR / "Trazabilidad base BI.xlsx"
     ]
 
-    for archivo in archivos:
-        if Path(archivo).exists():
-            with open(archivo, "rb") as f:
-                file_data = f.read()
-                file_name = Path(archivo).name
-            msg.add_attachment(file_data, maintype="application", subtype="octet-stream", filename=file_name)
+    # 1. Crear un archivo ZIP con los reportes que existan
+    zip_path = OUTPUT_DIR / "Reportes_Trazabilidad.zip"
+    print("Comprimiendo reportes en un archivo ZIP para reducir tamaño...")
+    
+    with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
+        for archivo in archivos:
+            path_obj = Path(archivo)
+            if path_obj.exists():
+                zipf.write(path_obj, arcname=path_obj.name)
+                print(f"  📦 Agregado al ZIP: {path_obj.name}")
+
+    # 2. Configurar el correo con el ZIP adjunto
+    msg = EmailMessage()
+    msg['Subject'] = "Reportes Automáticos de Trazabilidad (ZIP)"
+    msg['From'] = remitente
+    msg['To'] = destinatario
+    msg.set_content("Hola, adjunto el archivo comprimido con los 4 reportes de trazabilidad actualizados automáticamente desde la nube.")
+
+    with open(zip_path, "rb") as f:
+        file_data = f.read()
+        msg.add_attachment(file_data, maintype="application", subtype="zip", filename="Reportes_Trazabilidad.zip")
 
     try:
         print("Conectando al servidor SMTP de Gmail...")
         with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
             smtp.login(remitente, password)
             smtp.send_message(msg)
-        print("¡Correo con los 4 reportes enviado exitosamente!")
+        print("¡Correo con el ZIP de reportes enviado exitosamente!")
     except Exception as e:
         print(f"❌ Error detallado al enviar el correo: {e}")
 
