@@ -599,10 +599,11 @@ def reporte_fill_rate():
         f1, f2, f3, f4, f5, f6 = st.columns([1.35, 1, 1, 1, 1.4, 0.95])
         with f6:
             st.markdown('<div style="height:1.75rem"></div>', unsafe_allow_html=True)
+            corte_str = corte.strftime("%d/%m/%Y")
             solo_vencidas = st.checkbox(
                 "Solo entregas vencidas", value=SOLO_VENCIDAS_DEFECTO, key="f_vencidas",
                 help=f"Mide solo las líneas cuya fecha de entrega (SO Delivery Date) ya llegó a la fecha de corte "
-                     f"({corte:%d/%m/%Y}). Desmárcalo para incluir también las entregas futuras.",
+                     f"({corte_str}). Desmárcalo para incluir también las entregas futuras.",
             )
 
         g_base = lineas[lineas["Entrega"] <= corte] if solo_vencidas else lineas
@@ -661,4 +662,157 @@ def reporte_fill_rate():
     if (d_ini, d_fin) != (f_min, f_max):
         g_p = g_p[(g_p["Entrega"].dt.date >= d_ini) & (g_p["Entrega"].dt.date <= d_fin)]
         g_prev = None
-        etiqueta = f"{d
+        d_ini_str = d_ini.strftime("%d/%m/%Y")
+        d_fin_str = d_fin.strftime("%d/%m/%Y")
+        etiqueta = d_ini_str if d_ini == d_fin else f"{d_ini_str} – {d_fin_str}"
+
+    if g_p.empty:
+        st.warning("No hay líneas con esa combinación de filtros.")
+        st.stop()
+
+    K = kpis(g_p)
+    KP = kpis(g_prev) if g_prev is not None else None
+
+    def prev_val(k):
+        return KP[k] if KP is not None else None
+
+    partes = []
+    if sel_fam:
+        partes.append(f"Familia: {', '.join(sel_fam)}")
+    if sel_alm:
+        partes.append(f"Almacén: {', '.join(sel_alm)}")
+    if sel_site:
+        partes.append(f"Site: {', '.join(sel_site)}")
+    filtros_txt = " · ".join(partes) or "Todas las familias, almacenes y sites"
+
+    corte_str_hero = corte.strftime("%d/%m/%Y")
+    with cont_hero:
+        st.markdown(
+            f'<p class="hero-t" title="Data, Análisis, Visibilidad, Núcleo operativo, Control e Inteligencia logística">'
+            f'📊 Da Vinci - Gestión de Abastecimiento</p>'
+            f'<p class="hero-s">Reporte: {REPORTES[0]} · Compras (SO vs RN) · Despachos (RN vs OF) · Confirmación (OF vs RNO) · Montos en {MONEDA} · '
+            f'Corte {corte_str_hero} ({"solo entregas vencidas" if solo_vencidas else "incluye entregas futuras"}) · '
+            f'{filtros_txt}</p>'
+            f'<span class="hero-tag">{etiqueta}</span>',
+            unsafe_allow_html=True,
+        )
+
+    def contenido_eficiencia(pref, sub, valor, meta, filas, ok, pend, nombre_ok, nombre_pend,
+                             pie_df, pie_col, pie_val, pie_titulo, pie_vacio, tip_ok="", tip_pend=""):
+        st.caption(sub)
+        c_g, c_s = st.columns([1.15, 1])
+        with c_g:
+            gauge(valor, meta, f"{pref}_g")
+        with c_s:
+            st.markdown(stats(filas), unsafe_allow_html=True)
+        c_d, c_p = st.columns(2)
+        with c_d:
+            st.markdown('<div class="ct">Cumplimiento valorizado</div>', unsafe_allow_html=True)
+            donut(ok, pend, nombre_ok, f"{pref}_d")
+            st.markdown(par(nombre_ok, fmt_monto(ok), nombre_pend, fmt_monto(pend), tip_ok, tip_pend),
+                        unsafe_allow_html=True)
+        with c_p:
+            st.markdown(f'<div class="ct">{pie_titulo}</div>', unsafe_allow_html=True)
+            if pie_df.empty:
+                st.info(pie_vacio)
+            else:
+                pie(pie_df, pie_col, pie_val, f"{pref}_p")
+
+    SUFIJO_TOPE = "; con tope por línea" if TOPE_LINEA else ""
+
+    def tip_cantidad(atendidas, pedidas):
+        return (f"Unidades {atendidas} ÷ unidades {pedidas}, sumando todas las líneas sin distinguir la unidad de medida"
+                f"{SUFIJO_TOPE}")
+
+    @st.dialog("Eficiencia de compras · SO vs RN", width="large")
+    def dlg_compras():
+        pg = top_y_otros(resumen_por(g_p, "Grupo"), "Grupo", "Brecha compras")
+        t_ok = pct_de(K["rn_c"], K["so"], "solicitado (SO)")
+        t_br = pct_de(K["brecha_c"], K["so"], "solicitado (SO)")
+        contenido_eficiencia(
+            "dc", "Fill Rate: SO solicitado vs RN recepcionado en almacén", K["fr"], META_COMPRAS,
+            [("Solicitado (SO)", fmt_monto(K["so"])),
+             ("Recepcionado (≤ SO)", fmt_monto(K["rn_c"]), t_ok),
+             ("Brecha", fmt_monto(K["brecha_c"]), t_br),
+             ("Cumplimiento por cantidad", fmt_pct(K["cq_c"]), tip_cantidad("recepcionadas", "solicitadas")),
+             ("Meta", f"{META_COMPRAS}%")],
+            K["rn_c"], K["brecha_c"], "Recepcionado", "Pendiente",
+            pg, "Grupo", "Brecha compras", "Brecha de compras por grupo", "Sin brecha de compras en el periodo.",
+            t_ok, t_br,
+        )
+
+    @st.dialog("Eficiencia de despacho · RN vs OF", width="large")
+    def dlg_despacho():
+        ps = top_y_otros(resumen_por(g_p, "Sitio"), "Sitio", "Brecha despacho")
+        t_ok = pct_de(K["of_c"], K["rn"], "recepcionado (RN)")
+        t_br = pct_de(K["brecha_d"], K["rn"], "recepcionado (RN)")
+        contenido_eficiencia(
+            "dd", "Eficiencia: RN recepcionado vs OF despachado a sitio", K["ef"], META_DESPACHO,
+            [("Recepcionado (RN)", fmt_monto(K["rn"])),
+             ("Despachado (OF)", fmt_monto(K["of_c"]), t_ok),
+             ("Por despachar", fmt_monto(K["brecha_d"]), t_br),
+             ("Cumplimiento por cantidad", fmt_pct(K["cq_d"]), tip_cantidad("despachadas", "recepcionadas")),
+             ("Meta", f"{META_DESPACHO}%")],
+            K["of_c"], K["brecha_d"], "Despachado", "Por despachar",
+            ps, "Sitio", "Brecha despacho", "Stock por despachar por sitio", "Sin saldo por despachar en el periodo.",
+            t_ok, t_br,
+        )
+
+    @st.dialog("Confirmación en operación · OF vs RNO", width="large")
+    def dlg_confirmacion():
+        pe = top_y_otros(resumen_por(g_p, "Sitio"), "Sitio", "Brecha confirmación")
+        t_ok = pct_de(K["rno_c"], K["of"], "despachado (OF)")
+        t_br = pct_de(K["brecha_e"], K["of"], "despachado (OF)")
+        contenido_eficiencia(
+            "de", "OF despachado por el almacén central vs RNO confirmado por operaciones", K["ce"], META_CONFIRMACION,
+            [("Despachado (OF)", fmt_monto(K["of"])),
+             ("Confirmado (RNO)", fmt_monto(K["rno_c"]), t_ok),
+             ("Sin confirmar", fmt_monto(K["brecha_e"]), t_br),
+             ("Cumplimiento por cantidad", fmt_pct(K["cq_e"]), tip_cantidad("confirmadas", "despachadas")),
+             ("Meta", f"{META_CONFIRMACION}%")],
+            K["rno_c"], K["brecha_e"], "Confirmado", "Sin confirmar",
+            pe, "Sitio", "Brecha confirmación", "Despacho sin confirmar por sitio",
+            "Todo lo despachado está confirmado en el periodo.",
+            t_ok, t_br,
+        )
+
+    def kcol(col, icono, color, titulo, valor, delta, boton=None, ayuda=None):
+        with col:
+            st.markdown(
+                f'<div class="kitem"><div class="kico" style="background:{color}22">{icono}</div>'
+                f'<div class="klab">{titulo}</div></div>', unsafe_allow_html=True)
+            clic = False
+            if boton:
+                clic = st.button(valor, key=f"kbtn_{boton}", help=ayuda)
+            else:
+                st.markdown(f'<div class="kitem"><div class="kval">{valor}</div></div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="kitem kdelta">{delta}</div>', unsafe_allow_html=True)
+        return clic
+
+    with st.container(key="card_kpis"):
+        st.markdown(
+            '<div class="khint">Haz clic en el monto de <b>Recepcionado</b>, <b>Despachado</b> o <b>Confirmado</b> '
+            'para ver su eficiencia</div>', unsafe_allow_html=True)
+        kc = st.columns(7)
+        kcol(kc[0], "🧾", NAVY, "Solicitado (SO)", fmt_monto(K["so"]), delta_html(K["so"], prev_val("so"), "pct"))
+        abre_c = kcol(kc[1], "📥", STEEL, "Recepcionado (RN)", fmt_monto(K["rn"]),
+                      delta_html(K["rn"], prev_val("rn"), "pct"), boton="rn", ayuda="Ver eficiencia de compras (SO vs RN)")
+        abre_d = kcol(kc[2], "🚚", RED, "Despachado (OF)", fmt_monto(K["of"]),
+                      delta_html(K["of"], prev_val("of"), "pct"), boton="of", ayuda="Ver eficiencia de despacho (RN vs OF)")
+        abre_e = kcol(kc[3], "✅", GREEN, "Confirmado (RNO)", fmt_monto(K["rno"]),
+                      delta_html(K["rno"], prev_val("rno"), "pct"), boton="rno", ayuda="Ver confirmación en operación (OF vs RNO)")
+        kcol(kc[4], "🎯", NAVY, "Fill Rate Compras", fmt_pct(K["fr"]), delta_html(K["fr"], prev_val("fr"), "pp"))
+        kcol(kc[5], "⚙️", RED, "Eficiencia Despacho", fmt_pct(K["ef"]), delta_html(K["ef"], prev_val("ef"), "pp"))
+        kcol(kc[6], "🏭", GREEN, "Confirmación Operación", fmt_pct(K["ce"]), delta_html(K["ce"], prev_val("ce"), "pp"))
+
+    if abre_c:
+        dlg_compras()
+    elif abre_d:
+        dlg_despacho()
+    elif abre_e:
+        dlg_confirmacion()
+
+    dim = st.radio("Analizar brechas por:", ["Sitio", "Proveedor", "Grupo", "Familia"], horizontal=True, key="dim_rank")
+    rd = resumen_por(base_dim(g_p, dim), dim)
+    if dim == "Proveedor":
+        st.caption("El análisis por proveedor
