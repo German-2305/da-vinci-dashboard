@@ -1,53 +1,62 @@
 """
-TRAZABILIDAD BASE + TRAZABILIDAD BASE BI
-
-Una sola corrida genera los dos Excel en la carpeta OUTPUT:
-  - TRAZABILIDAD_BASE.xlsx      : solo SOE Site = NEWREST ALMACEN LIMA / AREQUIPA
-  - Trazabilidad base BI.xlsx   : todo lo demas (se eliminan Lima y Arequipa)
-La logica de limpieza es la misma para ambos.
+TRAZABILIDAD BASE + TRAZABILIDAD BASE BI (CON INYECCIÓN EN PLANTILLA)
+- Lee desde DATA (actualizado por PAC a las 09:00 AM)
+- Procesa filtros, duplicados, repartos y ajustes de Almacén Lima
+- Inyecta los resultados limpios en la plantilla corporativa (PLANTILLA)
+- Guarda los reportes finales formateados en OUTPUT para que PAC los suba a SharePoint.
 """
 import unicodedata
-
 import pandas as pd
 from pathlib import Path
+from openpyxl import load_workbook
 
 # ======================================================
-# CONFIGURACION (ADAPTADA PARA EJECUCION EN LA NUBE / LOCAL)
+# CONFIGURACION DE RUTAS Y DIRECTORIOS
 # ======================================================
 
 BASE_DIR = Path(__file__).resolve().parent
 
-DATA_DIR = BASE_DIR / "DATA_FABRIK_LOCAL"
+DATA_DIR = BASE_DIR / "DATA"
 OUTPUT_DIR = BASE_DIR / "OUTPUT"
+PLANTILLA_DIR = BASE_DIR / "PLANTILLA"
+
+# Asegurar que las carpetas existan
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+PLANTILLA_DIR.mkdir(parents=True, exist_ok=True)
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 SOURCE_FILE = DATA_DIR / "Trazabilidad_Food-FB.xlsx"
+PLANTILLA_REPORTE = PLANTILLA_DIR / "Resumen_Trazabilidad_.xlsx"
 
+# Archivos temporales o intermedios / Finales en OUTPUT
 OUTPUT_FILE = OUTPUT_DIR / "TRAZABILIDAD_BASE.xlsx"
 OUTPUT_FILE_BI = OUTPUT_DIR / "Trazabilidad base BI.xlsx"
+
+REPORTE_FINAL_BASE = OUTPUT_DIR / "Resumen_Trazabilidad_Final.xlsx"
+REPORTE_FINAL_BI = OUTPUT_DIR / "Resumen_Trazabilidad_BI_Final.xlsx"
 
 # ======================================================
 # CARGAR DATA FABRIC
 # ======================================================
 
-print("\nLeyendo Data_Fabric...")
+print("\nLeyendo Data_Fabric desde la carpeta DATA...")
+
+if not SOURCE_FILE.exists():
+    raise FileNotFoundError(f"No se encontró el archivo fuente en: {SOURCE_FILE}")
 
 df = pd.read_excel(
     SOURCE_FILE,
     sheet_name="Data_Fabric"
 )
 
-print(
-    f"Registros cargados: {len(df):,}"
-)
+print(f"Registros cargados: {len(df):,}")
 
 # ======================================================
 # ELIMINAR PO STATUS = CANCELLED
 # ======================================================
 
 if "PO Status" in df.columns:
-
     filas_antes = len(df)
-
     df = df[
         ~df["PO Status"]
         .astype(str)
@@ -55,20 +64,14 @@ if "PO Status" in df.columns:
         .str.strip()
         .eq("CANCELLED")
     ]
-
-    print(
-        f"Filas eliminadas PO Status=Cancelled: "
-        f"{filas_antes - len(df):,}"
-    )
+    print(f"Filas eliminadas PO Status=Cancelled: {filas_antes - len(df):,}")
 
 # ======================================================
 # ELIMINAR SO IS ACTIVE = FALSO
 # ======================================================
 
 if "SO Is Active" in df.columns:
-
     filas_antes = len(df)
-
     df = df[
         ~df["SO Is Active"]
         .astype(str)
@@ -76,100 +79,40 @@ if "SO Is Active" in df.columns:
         .str.strip()
         .eq("FALSO")
     ]
+    print(f"Filas eliminadas SO Is Active=FALSO: {filas_antes - len(df):,}")
 
-    print(
-        f"Filas eliminadas SO Is Active=FALSO: "
-        f"{filas_antes - len(df):,}"
-    )
-
-print(
-    f"Registros después de filtros iniciales: {len(df):,}"
-)
+print(f"Registros después de filtros iniciales: {len(df):,}")
 
 columnas_requeridas = [
-
-    "SO Item Id",
-    "SO Family Name",
-    "SO Group Name",
-    "SO Item Name",
-
-    "PO Item Id",
-    "PO Family Name",
-    "PO Group Name",
-    "PO Item Name",
-    "PO Packing Unit"
-
+    "SO Item Id", "SO Family Name", "SO Group Name", "SO Item Name",
+    "PO Item Id", "PO Family Name", "PO Group Name", "PO Item Name", "PO Packing Unit"
 ]
 
-faltantes = [
-    c
-    for c in columnas_requeridas
-    if c not in df.columns
-]
-
+faltantes = [c for c in columnas_requeridas if c not in df.columns]
 if faltantes:
-
-    raise Exception(
-        "Data_Fabric no contiene:\n"
-        + "\n".join(faltantes)
-    )
+    raise Exception("Data_Fabric no contiene:\n" + "\n".join(faltantes))
 
 # ======================================================
-# ELIMINAR COLUMNAS NO REQUERIDAS
+# ELIMINAR COLUMNAS NO REQUERIDAS Y RENOMBRAR
 # ======================================================
 
 columnas_eliminar = [
-
-    "PO Status",
-    "RN Status",
-    "RNO Status",
-
-    "RN NumberString",
-    "RNO NumberString",
-
-    "Sem_Deliv_OC",
-    "Mes_Deliv"
-
+    "PO Status", "RN Status", "RNO Status",
+    "RN NumberString", "RNO NumberString",
+    "Sem_Deliv_OC", "Mes_Deliv"
 ]
 
-df.drop(
-    columns=[
-        c
-        for c in columnas_eliminar
-        if c in df.columns
-    ],
-    inplace=True,
-    errors="ignore"
-)
-
-# ======================================================
-# RENOMBRAR COLUMNAS
-# ======================================================
+df.drop(columns=[c for c in columnas_eliminar if c in df.columns], inplace=True, errors="ignore")
 
 df.rename(
     columns={
-
-        "SO Is Active":
-            "SO Product Active",
-
-        "SOE Is Active":
-            "SOE Product Active",
-
-        "PO Is Valid":
-            "PO Valid",
-
-        "OF Is Valid":
-            "OF Valid",
-
-        "RNO Is Active":
-            "RNO Is Valid",
-
-        "RN Quantity":
-            "RN Received Quantity",
-
-        "RNO Quantity":
-            "RNO Received Quantity"
-
+        "SO Is Active": "SO Product Active",
+        "SOE Is Active": "SOE Product Active",
+        "PO Is Valid": "PO Valid",
+        "OF Is Valid": "OF Valid",
+        "RNO Is Active": "RNO Is Valid",
+        "RN Quantity": "RN Received Quantity",
+        "RNO Quantity": "RNO Received Quantity"
     },
     inplace=True
 )
@@ -178,18 +121,10 @@ df.rename(
 # RECONSTRUIR COLUMNAS HISTORICAS
 # ======================================================
 
-# ------------------------------------------------------
-# SOE
-# ------------------------------------------------------
-
 df["SOE Family Name"] = df["SO Family Name"]
 df["SOE Group Name"]  = df["SO Group Name"]
 df["SOE Item Id"]     = df["SO Item Id"]
 df["SOE Item Name"]   = df["SO Item Name"]
-
-# ------------------------------------------------------
-# RN
-# ------------------------------------------------------
 
 df["RN Item Id"]      = df["PO Item Id"]
 df["RN Family Name"]  = df["PO Family Name"]
@@ -197,18 +132,10 @@ df["RN Group Name"]   = df["PO Group Name"]
 df["RN Item Name"]    = df["PO Item Name"]
 df["RN Packing Unit"] = df["PO Packing Unit"]
 
-# ------------------------------------------------------
-# OF
-# ------------------------------------------------------
-
 df["OF Item Id"]      = df["RN Item Id"]
 df["OF Family Name"]  = df["RN Family Name"]
 df["OF Group Name"]   = df["RN Group Name"]
 df["OF Item Name"]    = df["RN Item Name"]
-
-# ------------------------------------------------------
-# RNO
-# ------------------------------------------------------
 
 df["RNO Item Id"]      = df["OF Item Id"]
 df["RNO Family Name"]  = df["OF Family Name"]
@@ -216,610 +143,121 @@ df["RNO Group Name"]   = df["OF Group Name"]
 df["RNO Item Name"]    = df["OF Item Name"]
 
 # ======================================================
-# COMPLETAR CAMPOS SO VACIOS DESDE PO
+# COMPLETAR CAMPOS SO Y SOE VACIOS DESDE PO
 # ======================================================
 
-print(
-    "\nCompletando campos vacíos de SO desde PO..."
-)
-
 columnas_so_po = {
-
-    "SO Suppliers":        "PO Suppliers",
-    "SO Item Id":          "PO Item Id",
-    "SO Family Name":      "PO Family Name",
-    "SO Group Name":       "PO Group Name",
-    "SO Sub Group Name":   "PO Group Name",
-    "SO Item Name":        "PO Item Name",
-    "SO Packing Unit":     "PO Packing Unit",
-    "SO Quantity":         "PO Quantity",
-    "SO Packing Price":    "PO Packing Price",
-    "SO Total Price":      "PO Total Price",
-    "SO Tax Amount":       "PO Tax Amount",
-    "SO Total Price Tax":  "PO Total Price Tax",
-    "SO Product Active":   "PO Product Active"
-
+    "SO Suppliers": "PO Suppliers", "SO Item Id": "PO Item Id",
+    "SO Family Name": "PO Family Name", "SO Group Name": "PO Group Name",
+    "SO Sub Group Name": "PO Group Name", "SO Item Name": "PO Item Name",
+    "SO Packing Unit": "PO Packing Unit", "SO Quantity": "PO Quantity",
+    "SO Packing Price": "PO Packing Price", "SO Total Price": "PO Total Price",
+    "SO Tax Amount": "PO Tax Amount", "SO Total Price Tax": "PO Total Price Tax",
+    "SO Product Active": "PO Product Active"
 }
 
 for col_so, col_po in columnas_so_po.items():
-
-    if (
-        col_so in df.columns
-        and
-        col_po in df.columns
-    ):
-
+    if col_so in df.columns and col_po in df.columns:
         df[col_so] = df[col_so].astype("object")
-
-        mask = (
-
-            df["SO Number"]
-            .astype(str)
-            .str.strip()
-            .ne("")
-
-        ) & (
-
-            df[col_so]
-            .replace("", pd.NA)
-            .isna()
-
-        )
-
-        df.loc[
-            mask,
-            col_so
-        ] = df.loc[
-            mask,
-            col_po
-        ]
-
-print(
-    "Completar campos SO desde PO finalizado."
-)
-
-# ======================================================
-# COMPLETAR CAMPOS SOE VACIOS DESDE PO
-# ======================================================
-
-print(
-    "\nCompletando campos vacíos de SOE desde PO..."
-)
+        mask = (df["SO Number"].astype(str).str.strip().ne("")) & (df[col_so].replace("", pd.NA).isna())
+        df.loc[mask, col_so] = df.loc[mask, col_po]
 
 columnas_soe_po = {
-
-    "SOE Suppliers":        "PO Suppliers",
-    "SOE Family Name":      "PO Family Name",
-    "SOE Group Name":       "PO Group Name",
-    "SOE Item Id":          "PO Item Id",
-    "SOE Item Name":        "PO Item Name",
-    "SOE Packing Unit":     "PO Packing Unit",
-    "SOE Quantity":         "PO Quantity",
-    "SOE Packing Price":    "PO Packing Price",
-    "SOE Total Price":      "PO Total Price",
-    "SOE Tax Amount":       "PO Tax Amount",
-    "SOE Total Price Tax":  "PO Total Price Tax",
-    "SOE Product Active":   "PO Product Active"
-
+    "SOE Suppliers": "PO Suppliers", "SOE Family Name": "PO Family Name",
+    "SOE Group Name": "PO Group Name", "SOE Item Id": "PO Item Id",
+    "SOE Item Name": "PO Item Name", "SOE Packing Unit": "PO Packing Unit",
+    "SOE Quantity": "PO Quantity", "SOE Packing Price": "PO Packing Price",
+    "SOE Total Price": "PO Total Price", "SOE Tax Amount": "PO Tax Amount",
+    "SOE Total Price Tax": "PO Total Price Tax", "SOE Product Active": "PO Product Active"
 }
 
 for col_soe, col_po in columnas_soe_po.items():
-
-    if (
-        col_soe in df.columns
-        and
-        col_po in df.columns
-    ):
+    if col_soe in df.columns and col_po in df.columns:
         df[col_soe] = df[col_soe].astype("object")
-
-        mask = (
-
-            df["PO Number"]
-            .astype(str)
-            .str.strip()
-            .ne("")
-
-        ) & (
-
-            df[col_soe].isna()
-
-            |
-
-            df[col_soe]
-            .astype(str)
-            .str.strip()
-            .eq("")
-
-        )
-
-        df.loc[
-            mask,
-            col_soe
-        ] = df.loc[
-            mask,
-            col_po
-        ]
-
-print(
-    "Completar campos SOE desde PO finalizado."
-)
+        mask = (df["PO Number"].astype(str).str.strip().ne("")) & (df[col_soe].isna() | df[col_soe].astype(str).str.strip().eq(""))
+        df.loc[mask, col_soe] = df.loc[mask, col_po]
 
 # ======================================================
-# REORDENAR COLUMNAS
-# EXACTAMENTE IGUAL AL REPORTE HISTORICO
+# COLUMNAS FINALES
 # ======================================================
 
 COLUMNAS_FINALES = [
-
-    # SO
-    "SO Site",
-    "SO Number",
-    "SO Creation Date",
-    "SO Initial Date",
-    "SO Final Date",
-    "SO Delivery Date",
-    "SO Location",
-    "SO Valid",
-    "SO Validation Date",
-    "SO Suppliers",
-    "SO Item Id",
-    "SO Family Name",
-    "SO Group Name",
-    "SO Sub Group Name",
-    "SO Item Name",
-    "SO Packing Unit",
-    "SO Quantity",
-    "SO Packing Price",
-    "SO Total Price",
-    "SO Tax Amount",
-    "SO Total Price Tax",
-    "SO Product Active",
-
-    # SOE
-    "SOE Site",
-    "SOE Number",
-    "SOE Creation Date",
-    "SOE Initial Date",
-    "SOE Final Date",
-    "SOE Delivery Date",
-    "SOE Location",
-    "SOE Valid",
-    "SOE Validation Date",
-    "SOE Suppliers",
-    "SOE Family Name",
-    "SOE Group Name",
-    "SOE Item Id",
-    "SOE Item Name",
-    "SOE Packing Unit",
-    "SOE Quantity",
-    "SOE Packing Price",
-    "SOE Total Price",
-    "SOE Tax Amount",
-    "SOE Total Price Tax",
-    "SOE Product Active",
-
-    # PO
-    "PO Number",
-    "PO Creation Date",
-    "PO Delivery Date",
-    "PO Valid",
-    "PO Validation Date",
-    "PO Suppliers",
-    "PO Item Id",
-    "PO Family Name",
-    "PO Group Name",
-    "PO Item Name",
-    "PO Packing Unit",
-    "PO Quantity",
-    "PO Packing Price",
-    "PO Total Price",
-    "PO Tax Amount",
-    "PO Total Price Tax",
-    "PO Product Active",
-
-    # RN
-    "RN Number",
-    "RN Delivery Order Number",
-    "RN Creation Date",
-    "RN Delivery Date",
-    "RN Is Valid",
-    "RN Validation Date",
-    "RN Item Id",
-    "RN Family Name",
-    "RN Group Name",
-    "RN Item Name",
-    "RN Packing Unit",
-    "RN Received Quantity",
-    "RN Packing Price",
-    "RN Total Price",
-    "RN Tax Amount",
-    "RN Total Price Tax",
-    "RN Product Active",
-
-    # OF
-    "OF Number",
-    "OF Date",
-    "OF Creation Date",
-    "OF Site From",
-    "OF Site To",
-    "OF Valid",
-    "OF Validation Date",
-    "OF Item Id",
-    "OF Family Name",
-    "OF Group Name",
-    "OF Item Name",
-    "OF Quantity",
-    "OF Total Price",
-    "OF Tax Amount",
-    "OF Total Price Tax",
-    "OF Product Active",
-
-    # RNO
-    "RNO Number",
-    "RNO Delivery Order Number",
-    "RNO Creation Date",
-    "RNO Delivery Date",
-    "RNO Is Valid",
-    "RNO Validation Date",
-    "RNO Item Id",
-    "RNO Family Name",
-    "RNO Group Name",
-    "RNO Item Name",
-    "RNO Packing Unit",
-    "RNO Received Quantity",
-    "RNO Packing Price",
-    "RNO Total Price",
-    "RNO Tax Amount",
-    "RNO Total Price Tax",
-    "RNO Product Active"
+    "SO Site", "SO Number", "SO Creation Date", "SO Initial Date", "SO Final Date", "SO Delivery Date", "SO Location", "SO Valid", "SO Validation Date", "SO Suppliers", "SO Item Id", "SO Family Name", "SO Group Name", "SO Sub Group Name", "SO Item Name", "SO Packing Unit", "SO Quantity", "SO Packing Price", "SO Total Price", "SO Tax Amount", "SO Total Price Tax", "SO Product Active",
+    "SOE Site", "SOE Number", "SOE Creation Date", "SOE Initial Date", "SOE Final Date", "SOE Delivery Date", "SOE Location", "SOE Valid", "SOE Validation Date", "SOE Suppliers", "SOE Family Name", "SOE Group Name", "SOE Item Id", "SOE Item Name", "SOE Packing Unit", "SOE Quantity", "SOE Packing Price", "SOE Total Price", "SOE Tax Amount", "SOE Total Price Tax", "SOE Product Active",
+    "PO Number", "PO Creation Date", "PO Delivery Date", "PO Valid", "PO Validation Date", "PO Suppliers", "PO Item Id", "PO Family Name", "PO Group Name", "PO Item Name", "PO Packing Unit", "PO Quantity", "PO Packing Price", "PO Total Price", "PO Tax Amount", "PO Total Price Tax", "PO Product Active",
+    "RN Number", "RN Delivery Order Number", "RN Creation Date", "RN Delivery Date", "RN Is Valid", "RN Validation Date", "RN Item Id", "RN Family Name", "RN Group Name", "RN Item Name", "RN Packing Unit", "RN Received Quantity", "RN Packing Price", "RN Total Price", "RN Tax Amount", "RN Total Price Tax", "RN Product Active",
+    "OF Number", "OF Date", "OF Creation Date", "OF Site From", "OF Site To", "OF Valid", "OF Validation Date", "OF Item Id", "OF Family Name", "OF Group Name", "OF Item Name", "OF Quantity", "OF Total Price", "OF Tax Amount", "OF Total Price Tax", "OF Product Active",
+    "RNO Number", "RNO Delivery Order Number", "RNO Creation Date", "RNO Delivery Date", "RNO Is Valid", "RNO Validation Date", "RNO Item Id", "RNO Family Name", "RNO Group Name", "RNO Item Name", "RNO Packing Unit", "RNO Received Quantity", "RNO Packing Price", "RNO Total Price", "RNO Tax Amount", "RNO Total Price Tax", "RNO Product Active"
 ]
 
-# ======================================================
-# FUNCION AUXILIAR PARA COMPARAR NOMBRES DE SITE
-# ======================================================
-
 def normalizar_site(valor):
-
-    texto = unicodedata.normalize(
-        "NFKD", str(valor)
-    ).encode("ascii", "ignore").decode()
-
+    texto = unicodedata.normalize("NFKD", str(valor)).encode("ascii", "ignore").decode()
     return " ".join(texto.upper().split())
 
-# ======================================================
-# PROCESO POR REPORTE
-# ======================================================
-
-def generar_trazabilidad(df_comun, modo, archivo_salida, nombre):
-
+def generar_y_formatear_trazabilidad(df_comun, modo, archivo_salida_base, archivo_final, nombre):
     df = df_comun.copy()
-
     print("\n" + "=" * 60)
-    print(f"GENERANDO {nombre}")
+    print(f"PROCESANDO {nombre}")
     print("=" * 60)
 
-    sites_validos = [
-        "NEWREST ALMACEN LIMA",
-        "NEWREST ALMACEN AREQUIPA"
-    ]
+    sites_validos = ["NEWREST ALMACEN LIMA", "NEWREST ALMACEN AREQUIPA"]
 
     if modo == "BASE":
-
-        df = df[
-            df["SOE Site"]
-            .astype(str)
-            .str.upper()
-            .isin(
-                [s.upper() for s in sites_validos]
-            )
-        ]
-
+        df = df[df["SOE Site"].astype(str).str.upper().isin([s.upper() for s in sites_validos])]
     else:
-
-        sites_excluir_norm = {
-            normalizar_site(x)
-            for x in sites_validos
-        }
-
+        sites_excluir_norm = {normalizar_site(x) for x in sites_validos}
         filas_antes = len(df)
+        df = df[~df["SOE Site"].map(normalizar_site).isin(sites_excluir_norm)]
+        print(f"Filas eliminadas SOE Site = Newrest Almacen Lima / Arequipa: {filas_antes - len(df):,}")
 
-        df = df[
-            ~df["SOE Site"]
-            .map(normalizar_site)
-            .isin(sites_excluir_norm)
-        ]
-
-        print(
-            f"Filas eliminadas SOE Site = Newrest Almacen Lima / Arequipa: "
-            f"{filas_antes - len(df):,}"
-        )
-
-    print(
-        f"Después filtro SITE: {len(df):,}"
-    )
-
-    # ======================================================
-    # ELIMINAR SOLO RN Received Quantity = 0
-    # ======================================================
-
-    df = df[
-
-        pd.to_numeric(
-            df["RN Received Quantity"],
-            errors="coerce"
-        )
-        .ne(0)
-
-        |
-
-        df["RN Received Quantity"].isna()
-
-    ]
-
-    print(
-        f"Después eliminar RN Received Quantity = 0: {len(df):,}"
-    )
-
-    # ======================================================
-    # ORDENAMIENTO
-    # ======================================================
-
-    df = df.sort_values(
-        by=[
-            "SO Item Name",
-            "SO Number",
-            "OF Quantity"
-        ],
-        ascending=[
-            True,
-            True,
-            False
-        ]
-    )
-
-    # ======================================================
-    # LIMPIAR BLOQUE OF SI OF Quantity = 0
-    # ======================================================
+    df = df[pd.to_numeric(df["RN Received Quantity"], errors="coerce").ne(0) | df["RN Received Quantity"].isna()]
+    df = df.sort_values(by=["SO Item Name", "SO Number", "OF Quantity"], ascending=[True, True, False])
 
     columnas_of = [
-
-        "OF Number",
-        "OF Date",
-        "OF Creation Date",
-        "OF Site From",
-        "OF Site To",
-        "OF Valid",
-        "OF Validation Date",
-        "OF Item Id",
-        "OF Family Name",
-        "OF Group Name",
-        "OF Item Name",
-        "OF Quantity",
-        "OF Total Price",
-        "OF Tax Amount",
-        "OF Total Price Tax",
-        "OF Product Active"
-
+        "OF Number", "OF Date", "OF Creation Date", "OF Site From", "OF Site To", "OF Valid", "OF Validation Date", "OF Item Id", "OF Family Name", "OF Group Name", "OF Item Name", "OF Quantity", "OF Total Price", "OF Tax Amount", "OF Total Price Tax", "OF Product Active"
     ]
-
-    mask_of_cero = (
-
-        pd.to_numeric(
-            df["OF Quantity"],
-            errors="coerce"
-        )
-        .fillna(0)
-        == 0
-
-    )
-
+    mask_of_cero = pd.to_numeric(df["OF Quantity"], errors="coerce").fillna(0) == 0
     for col in columnas_of:
-
         if col in df.columns:
-
             df[col] = df[col].astype("object")
-
-            df.loc[
-                mask_of_cero,
-                col
-            ] = ""
-
-    # ======================================================
-    # REEMPLAZAR NULOS POR VACIO
-    # ======================================================
+            df.loc[mask_of_cero, col] = ""
 
     df = df.fillna("")
 
-    # ======================================================
-    # FUNCION DUPLICADOS
-    # ======================================================
-
-    def depurar_duplicados(
-        df,
-        campo_documento,
-        campo_item,
-        campo_qty,
-        campo_total,
-        nombre
-    ):
-
-        registros_validos = (
-
-            df[campo_documento]
-            .astype(str)
-            .str.strip()
-            != ""
-
-        ) & (
-
-            df[campo_item]
-            .astype(str)
-            .str.strip()
-            != ""
-
-        )
-
-        duplicados = (
-
-            registros_validos
-
-        ) & (
-
-            df.duplicated(
-                subset=[
-                    campo_documento,
-                    campo_item
-                ],
-                keep="first"
-            )
-
-        )
-
-        df.loc[
-            duplicados &
-            (
-                df[campo_qty]
-                .astype(str)
-                .str.strip()
-                != ""
-            ),
-            campo_qty
-        ] = 0
-
-        df.loc[
-            duplicados &
-            (
-                df[campo_total]
-                .astype(str)
-                .str.strip()
-                != ""
-            ),
-            campo_total
-        ] = 0
-
-        print(
-            f"{nombre} duplicados encontrados: "
-            f"{duplicados.sum():,}"
-        )
-
+    def depurar_duplicados(df, campo_documento, campo_item, campo_qty, campo_total, nombre_dep):
+        registros_validos = (df[campo_documento].astype(str).str.strip() != "") & (df[campo_item].astype(str).str.strip() != "")
+        duplicados = registros_validos & df.duplicated(subset=[campo_documento, campo_item], keep="first")
+        df.loc[duplicados & (df[campo_qty].astype(str).str.strip() != ""), campo_qty] = 0
+        df.loc[duplicados & (df[campo_total].astype(str).str.strip() != ""), campo_total] = 0
         return df
 
-    df = depurar_duplicados(
-        df,
-        "SO Number",
-        "SO Item Id",
-        "SO Quantity",
-        "SO Total Price",
-        "SO"
-    )
+    df = depurar_duplicados(df, "SO Number", "SO Item Id", "SO Quantity", "SO Total Price", "SO")
+    df = depurar_duplicados(df, "SOE Number", "SOE Item Id", "SOE Quantity", "SOE Total Price", "SOE")
+    df = depurar_duplicados(df, "PO Number", "PO Item Id", "PO Quantity", "PO Total Price", "PO")
+    df = depurar_duplicados(df, "RN Number", "RN Item Id", "RN Received Quantity", "RN Total Price", "RN")
+    df = depurar_duplicados(df, "OF Number", "OF Item Id", "OF Quantity", "OF Total Price", "OF")
 
-    df = depurar_duplicados(
-        df,
-        "SOE Number",
-        "SOE Item Id",
-        "SOE Quantity",
-        "SOE Total Price",
-        "SOE"
-    )
-
-    df = depurar_duplicados(
-        df,
-        "PO Number",
-        "PO Item Id",
-        "PO Quantity",
-        "PO Total Price",
-        "PO"
-    )
-
-    df = depurar_duplicados(
-        df,
-        "RN Number",
-        "RN Item Id",
-        "RN Received Quantity",
-        "RN Total Price",
-        "RN"
-    )
-
-    df = depurar_duplicados(
-        df,
-        "OF Number",
-        "OF Item Id",
-        "OF Quantity",
-        "OF Total Price",
-        "OF"
-    )
-
-    # ======================================================
-    # FUNCION REPARTO RNO
-    # ======================================================
-
-    def repartir_rno_por_of(df):
-
-        doc = df["RNO Number"].astype(str).str.strip()
-        item = df["RNO Item Id"].astype(str).str.strip()
-
+    def repartir_rno_por_of(df_sub):
+        doc = df_sub["RNO Number"].astype(str).str.strip()
+        item = df_sub["RNO Item Id"].astype(str).str.strip()
         validos = (doc != "") & (item != "")
-
-        primera = validos & ~df.duplicated(
-            subset=["RNO Number", "RNO Item Id"],
-            keep="first"
-        )
-
-        claves = [df["RNO Number"], df["RNO Item Id"]]
-
-        pares = [
-            ("RNO Received Quantity", "OF Quantity"),
-            ("RNO Total Price", "OF Total Price")
-        ]
-
-        filas_repartidas = 0
-
+        primera = validos & ~df_sub.duplicated(subset=["RNO Number", "RNO Item Id"], keep="first")
+        claves = [df_sub["RNO Number"], df_sub["RNO Item Id"]]
+        pares = [("RNO Received Quantity", "OF Quantity"), ("RNO Total Price", "OF Total Price")]
+        
         for campo_rno, campo_of in pares:
-
-            rno = pd.to_numeric(
-                df[campo_rno], errors="coerce"
-            ).fillna(0)
-
-            peso = pd.to_numeric(
-                df[campo_of], errors="coerce"
-            ).fillna(0).where(validos, 0)
-
+            rno = pd.to_numeric(df_sub[campo_rno], errors="coerce").fillna(0)
+            peso = pd.to_numeric(df_sub[campo_of], errors="coerce").fillna(0).where(validos, 0)
             total_doc = rno.where(validos).groupby(claves).transform("first")
-
             suma_peso = peso.groupby(claves).transform("sum")
-
             reparto = total_doc * peso / suma_peso.where(suma_peso > 0)
-
-            nuevo = reparto.where(
-                validos & (suma_peso > 0),
-                rno.where(primera, 0)
-            )
-
-            con_valor = validos & (
-                df[campo_rno].astype(str).str.strip() != ""
-            )
-
-            df[campo_rno] = df[campo_rno].astype("object")
-
-            df.loc[con_valor, campo_rno] = nuevo[con_valor].values
-
-            if campo_rno == "RNO Total Price":
-                filas_repartidas = int(
-                    (con_valor & (suma_peso > 0) & ~primera & (nuevo > 0)).sum()
-                )
-
-        print(
-            f"RNO repartido proporcional al OF "
-            f"(filas con parte del RNO): {filas_repartidas:,}"
-        )
-
-        return df
+            nuevo = reparto.where(validos & (suma_peso > 0), rno.where(primera, 0))
+            con_valor = validos & (df_sub[campo_rno].astype(str).str.strip() != "")
+            df_sub[campo_rno] = df_sub[campo_rno].astype("object")
+            df_sub.loc[con_valor, campo_rno] = nuevo[con_valor].values
+        return df_sub
 
     df = repartir_rno_por_of(df)
-
-    # ======================================================
-    # ELIMINAR FILAS SIN MOVIMIENTO
-    # ======================================================
 
     so_qty = pd.to_numeric(df["SO Quantity"], errors="coerce").fillna(0)
     soe_qty = pd.to_numeric(df["SOE Quantity"], errors="coerce").fillna(0)
@@ -828,146 +266,69 @@ def generar_trazabilidad(df_comun, modo, archivo_salida, nombre):
     of_qty = pd.to_numeric(df["OF Quantity"], errors="coerce").fillna(0)
     rno_qty = pd.to_numeric(df["RNO Received Quantity"], errors="coerce").fillna(0)
 
-    filas_sin_movimiento = (
-        (so_qty == 0)
-        & (soe_qty == 0)
-        & (po_qty == 0)
-        & (rn_qty == 0)
-        & (of_qty == 0)
-        & (rno_qty == 0)
-    )
-
-    cantidad_eliminadas = filas_sin_movimiento.sum()
-
+    filas_sin_movimiento = (so_qty == 0) & (soe_qty == 0) & (po_qty == 0) & (rn_qty == 0) & (of_qty == 0) & (rno_qty == 0)
     df = df.loc[~filas_sin_movimiento].copy()
 
-    print(
-        f"Filas eliminadas sin movimiento: "
-        f"{cantidad_eliminadas:,}"
-    )
-
-    print(
-        f"Registros restantes: "
-        f"{len(df):,}"
-    )
-
-    # ======================================================
-    # AJUSTE FINAL ALMACEN LIMA
-    # ======================================================
-
-    print(
-        "\nAplicando ajuste final ALMACEN LIMA..."
-    )
-
-    mask_almacen_lima = (
-
-        df["PO Suppliers"]
-        .astype(str)
-        .str.upper()
-        .str.contains(
-            "ALMACEN LIMA",
-            na=False
-        )
-
-    ) & (
-
-        df["OF Number"]
-        .astype(str)
-        .str.strip()
-        != ""
-
-    )
-
-    cantidad_ajustes = int(mask_almacen_lima.sum())
-
-    print(
-        f"Filas encontradas ALMACEN LIMA: "
-        f"{cantidad_ajustes:,}"
-    )
-
-    if cantidad_ajustes > 0:
-
-        origen_qty = pd.to_numeric(
-            df.loc[mask_almacen_lima, "OF Quantity"],
-            errors="coerce"
-        )
-
-        origen_total = pd.to_numeric(
-            df.loc[mask_almacen_lima, "OF Total Price"],
-            errors="coerce"
-        )
-
+    mask_almacen_lima = df["PO Suppliers"].astype(str).str.upper().str.contains("ALMACEN LIMA", na=False) & df["OF Number"].astype(str).str.strip().ne("")
+    if mask_almacen_lima.sum() > 0:
+        origen_qty = pd.to_numeric(df.loc[mask_almacen_lima, "OF Quantity"], errors="coerce")
+        origen_total = pd.to_numeric(df.loc[mask_almacen_lima, "OF Total Price"], errors="coerce")
         df.loc[mask_almacen_lima, "RN Received Quantity"] = origen_qty.values
         df.loc[mask_almacen_lima, "RN Total Price"] = origen_total.values
 
-    print(
-        f"Filas ajustadas ALMACEN LIMA: "
-        f"{cantidad_ajustes:,}"
-    )
-
-    # ======================================================
-    # VALIDAR COLUMNAS FINALES
-    # ======================================================
-
-    faltantes = [
-        c
-        for c in COLUMNAS_FINALES
-        if c not in df.columns
-    ]
-
-    if faltantes:
-
-        raise Exception(
-            "Faltan columnas:\n"
-            + "\n".join(faltantes)
-        )
-
-    # ======================================================
-    # REORDENAR COLUMNAS FINALES
-    # ======================================================
-
     df = df[COLUMNAS_FINALES]
 
-    # ======================================================
-    # EXPORTAR
-    # ======================================================
+    # 1. Guardar primero el reporte base intermedio en OUTPUT
+    df.to_excel(archivo_salida_base, index=False)
+    print(f"Reporte base guardado: {archivo_salida_base}")
 
-    OUTPUT_DIR.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    df.to_excel(
-        archivo_salida,
-        index=False
-    )
-
-    # ======================================================
-    # RESUMEN
-    # ======================================================
-
-    print("\n" + "=" * 60)
-    print(f"{nombre} GENERADA CORRECTAMENTE")
-    print(f"Registros finales : {len(df):,}")
-    print(f"Archivo generado : {archivo_salida}")
-    print("=" * 60)
+    # 2. Aplicar la plantilla corporativa manteniendo formatos, pestañas y tablas dinámicas
+    if PLANTILLA_REPORTE.exists():
+        print(f"Aplicando plantilla corporativa para {nombre}...")
+        
+        # Cargamos la plantilla con openpyxl preservando fórmulas y macros/estructuras de tablas
+        wb = load_workbook(PLANTILLA_REPORTE)
+        
+        if "RptTrazabilidad" in wb.sheetnames:
+            ws = wb["RptTrazabilidad"]
+            
+            # Limpiamos los datos antiguos de la hoja de trazabilidad a partir de la fila 2
+            # Asumiendo que la fila 1 son los encabezados
+            max_row = ws.max_row
+            if max_row >= 2:
+                for row in ws.iter_rows(min_row=2, max_row=max_row, min_col=1, max_col=ws.max_column):
+                    for cell in row:
+                        cell.value = None
+                        
+            # Inyectamos los nuevos datos limpios fila por fila
+            # Encabezados
+            for col_idx, col_name in enumerate(df.columns, 1):
+                ws.cell(row=1, column=col_idx, value=col_name)
+                
+            # Filas de datos
+            for row_idx, row_data in enumerate(df.values, 2):
+                for col_idx, val in enumerate(row_data, 1):
+                    ws.cell(row=row_idx, column=col_idx, value=val)
+                    
+            wb.save(archivo_final)
+            print(f"Reporte final con formato generado exitosamente en OUTPUT: {archivo_final} ({len(df):,} registros)")
+        else:
+            print(f"Advertencia: No se encontró la pestaña 'RptTrazabilidad' en la plantilla. Se guarda el archivo plano.")
+            df.to_excel(archivo_final, index=False)
+    else:
+        print(f"Aviso: No se encontró la plantilla en {PLANTILLA_REPORTE}. Se guarda el archivo sin plantilla.")
+        df.to_excel(archivo_final, index=False)
 
 # ======================================================
-# GENERAR AMBOS REPORTES
+# EJECUCIÓN DE AMBOS REPORTES (BASE Y BI)
 # ======================================================
 
 REPORTES_A_GENERAR = [
-    ("BASE", OUTPUT_FILE,    "TRAZABILIDAD_BASE"),
-    ("BI",   OUTPUT_FILE_BI, "TRAZABILIDAD BASE BI")
+    ("BASE", OUTPUT_FILE,    REPORTE_FINAL_BASE, "TRAZABILIDAD_BASE"),
+    ("BI",   OUTPUT_FILE_BI, REPORTE_FINAL_BI,   "TRAZABILIDAD BASE BI")
 ]
 
-for modo, archivo, nombre in REPORTES_A_GENERAR:
+for modo, archivo_base, archivo_final, nombre in REPORTES_A_GENERAR:
+    generar_y_formatear_trazabilidad(df, modo, archivo_base, archivo_final, nombre)
 
-    generar_trazabilidad(
-        df,
-        modo,
-        archivo,
-        nombre
-    )
-
-print("\nProceso finalizado: se generaron ambos reportes.")
+print("\nProceso completo de limpieza, procesamiento y aplicación de plantilla finalizado.")
