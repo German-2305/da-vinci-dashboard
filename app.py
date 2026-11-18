@@ -346,4 +346,413 @@ def resumir_pos(it: pd.DataFrame) -> pd.DataFrame:
         }
     ).reset_index()
     p, s = g["Ítems parciales"], g["Ítems pendientes"]
-    estado = np.select([(p + s) ==
+    estado = np.select(
+        [(p + s) == 0, s == g["Ítems"]],
+        ["Atendida", "Pendiente de atención"],
+        default="Atendida parcial"
+    )
+    g["Estado PO"] = pd.Categorical(estado, categories=ESTADOS_PO, ordered=True)
+    g["Tipo de parcialidad"] = np.select(
+        [
+            (estado == "Atendida parcial") & (s > 0) & (p == 0),
+            (estado == "Atendida parcial") & (s == 0) & (p > 0),
+            (estado == "Atendida parcial")
+        ],
+        ["Faltan ítems", "Cantidades incompletas", "Faltan ítems y cantidades incompletas"],
+        default="—"
+    )
+    g["% cantidad"] = np.where(g["Cant PO"] > 0, g["Cant atendida"] / g["Cant PO"], np.nan)
+    return g
+
+
+def kpis_po(pos: pd.DataFrame, items: pd.DataFrame) -> dict:
+    n = len(pos)
+    est = pos["Estado PO"].astype(str)
+    at, pa, pe = int((est == "Atendida").sum()), int((est == "Atendida parcial").sum()), int((est == "Pendiente de atención").sum())
+    div = lambda a, b: a / b if b > 0 else np.nan
+    ie = items["Estado ítem"].astype(str)
+    inc = pos.loc[est != "Atendida", "Días vencida"]
+    return {
+        "pos": n, "pos_at": at, "pos_parc": pa, "pos_pend": pe,
+        "p_at": div(at, n), "p_parc": div(pa, n), "p_pend": div(pe, n),
+        "items": len(items), "it_at": int((ie == "Atendido").sum()), "it_parc": int((ie == "Atendido parcial").sum()),
+        "it_pend": int((ie == "Pendiente de atención").sum()),
+        "p_items_at": div(int((ie == "Atendido").sum()), len(items)),
+        "cq": div(pos["Cant atendida"].sum(), pos["Cant PO"].sum()),
+        "cv": div(pos["Monto atendido"].sum(), pos["Monto PO"].sum()),
+        "monto_po": pos["Monto PO"].sum(), "monto_pend": pos["Monto pendiente"].sum(),
+        "dias_prom": inc.mean() if len(inc) else np.nan,
+    }
+
+
+def resumen_proveedor(pos: pd.DataFrame, col: str = "Proveedor") -> pd.DataFrame:
+    e = pos["Estado PO"].astype(str)
+    t = pos.assign(_a=(e == "Atendida"), _p=(e == "Atendida parcial"), _s=(e == "Pendiente de atención"),
+                   _inc=(e != "Atendida"))
+    d = t.groupby(col).agg(
+        POs=("PO", "size"),
+        **{
+            "Atendidas": ("_a", "sum"),
+            "Parciales": ("_p", "sum"),
+            "Pendientes": ("_s", "sum"),
+            "Incompletas": ("_inc", "sum"),
+            "Cant PO": ("Cant PO", "sum"),
+            "Cant atendida": ("Cant atendida", "sum"),
+            "Monto PO": ("Monto PO", "sum"),
+            "Monto atendido": ("Monto atendido", "sum"),
+            "Monto pendiente": ("Monto pendiente", "sum")
+        }
+    ).reset_index()
+    d["% atendidas"] = d["Atendidas"] / d["POs"]
+    d["% pendientes"] = d["Pendientes"] / d["POs"]
+    d["% cantidad"] = np.where(d["Cant PO"] > 0, d["Cant atendida"] / d["Cant PO"], np.nan)
+    d["% valorizado"] = np.where(d["Monto PO"] > 0, d["Monto atendido"] / d["Monto PO"], np.nan)
+    dias = t[t["_inc"]].groupby(col)["Días vencida"].mean().rename("Días vencida prom.")
+    return d.merge(dias, on=col, how="left")
+
+
+CSS = f"""
+<style>
+.stApp {{ background:#EEF2F6; }}
+header[data-testid="stHeader"] {{ background:transparent; }}
+.block-container {{ padding-top:1.2rem; padding-left:1.6rem; padding-right:1.6rem; max-width:100%; }}
+div[class*="st-key-card"] {{
+    background:#FFFFFF; border-radius:18px; padding:16px 22px;
+    box-shadow:0 2px 12px rgba(30,60,90,.08); color:{INK};
+}}
+div[class*="st-key-card_hero"] {{
+    background:linear-gradient(120deg,{NAVY} 0%,#2B7AA8 100%); color:#fff;
+}}
+.hero-t {{ font-size:1.9rem; font-weight:800; letter-spacing:.2px; margin:0; cursor:help; }}
+.hero-s {{ font-size:.95rem; opacity:.9; margin-top:2px; }}
+.hero-tag {{ float:right; background:rgba(255,255,255,.18); padding:6px 16px;
+             border-radius:20px; font-weight:700; margin-top:-46px; }}
+.ct {{ font-size:1.02rem; font-weight:800; color:{INK}; text-align:center; margin-bottom:4px; }}
+.cs {{ font-size:.78rem; color:{MUTED}; text-align:center; margin-bottom:6px; }}
+.khint {{ text-align:center; color:{MUTED}; font-size:.8rem; margin-bottom:8px; }}
+.kitem {{ text-align:center; }}
+.kico {{ width:44px; height:44px; border-radius:50%; margin:0 auto 4px; display:flex;
+         align-items:center; justify-content:center; font-size:1.3rem; }}
+.klab {{ font-weight:700; color:{INK}; font-size:.9rem; }}
+.kval {{ font-weight:800; color:{INK}; font-size:1.4rem; line-height:1.5; }}
+.kdelta {{ min-height:1.3rem; }}
+.dl {{ font-size:.76rem; font-weight:700; }}
+.dl-u {{ color:#1B9E5A; }} .dl-d {{ color:{RED}; }} .dl-n {{ color:{MUTED}; }}
+div[class*="st-key-kbtn_"] {{ display:flex; justify-content:center; }}
+div[class*="st-key-kbtn_"] button {{
+    background:#F4F8FB; border:1px solid #D3DFEA; border-radius:12px; padding:0 14px; min-height:0;
+}}
+div[class*="st-key-kbtn_"] button p {{ font-size:1.4rem; font-weight:800; color:{NAVY}; line-height:1.5; margin:0; }}
+div[class*="st-key-kbtn_"] button:hover {{ background:{NAVY}; border-color:{NAVY}; }}
+div[class*="st-key-kbtn_"] button:hover p {{ color:#FFFFFF; }}
+.srow {{ display:flex; justify-content:space-between; padding:7px 0; border-bottom:1px solid #EEF1F4;
+         font-size:.92rem; }}
+.srow span {{ color:{MUTED}; }} .srow b {{ color:{INK}; }}
+.tip {{ cursor:help; border-bottom:1px dotted {MUTED}; }}
+.pair {{ display:flex; justify-content:space-around; text-align:center; margin-top:2px; }}
+.pair .pl {{ font-size:.8rem; color:{MUTED}; font-weight:700; }}
+.pair .pv {{ font-size:1.15rem; font-weight:800; }}
+.ksub {{ font-size:.76rem; color:{MUTED}; min-height:1.3rem; }}
+section[data-testid="stSidebar"],
+section[data-testid="stSidebar"] > div:first-child,
+[data-testid="stSidebarContent"] {{ background:{COLOR_MENU}; }}
+section[data-testid="stSidebar"][aria-expanded="true"] {{ min-width:250px; max-width:250px; }}
+.menu-marca {{ font-size:1.35rem; font-weight:800; color:{NAVY}; margin:4px 0 0 0; }}
+.menu-sub {{ font-size:.82rem; color:{MUTED}; margin:0 0 14px 0; }}
+.menu-t {{ font-size:.78rem; font-weight:800; letter-spacing:.8px; color:{MUTED}; text-transform:uppercase; margin:6px 0 2px 0; }}
+section[data-testid="stSidebar"] div[role="radiogroup"] {{ gap:6px; }}
+section[data-testid="stSidebar"] div[role="radiogroup"] label {{
+    padding:9px 12px; border-radius:12px; width:100%; cursor:pointer;
+}}
+section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) {{
+    background:#FFFFFF; box-shadow:0 1px 6px rgba(30,60,90,.15);
+}}
+section[data-testid="stSidebar"] div[role="radiogroup"] label p {{ font-size:.95rem; font-weight:600; color:{INK}; }}
+</style>
+"""
+st.markdown(CSS, unsafe_allow_html=True)
+
+
+@st.cache_data(show_spinner="Cargando trazabilidad…")
+def cargar(origen_bytes: bytes | None, ruta: str | None, tope: bool):
+    origen = io.BytesIO(origen_bytes) if origen_bytes is not None else ruta
+    crudo = leer_excel(origen)
+    lineas_, corte_ = consolidar(crudo, tope_linea=tope)
+    return lineas_, corte_, construir_items_po(crudo)
+
+
+if ARCHIVO.exists():
+    lineas, corte_def, items_po = cargar(None, str(ARCHIVO), TOPE_LINEA)
+else:
+    st.error(f"No se encontró el archivo en la ruta esperada: {ARCHIVO}. Asegúrate de que GitHub Actions haya generado y subido TRAZABILIDAD_BASE.xlsx a la carpeta OUTPUT.")
+    subido = st.file_uploader("Archivo base (.xlsx)", type=["xlsx"])
+    if subido is None:
+        st.stop()
+    lineas, corte_def, items_po = cargar(subido.getvalue(), None, TOPE_LINEA)
+
+corte = pd.Timestamp(corte_def).normalize()
+
+
+def base_layout(fig, h=260, legend=False):
+    fig.update_layout(
+        height=h, margin=dict(l=8, r=8, t=8, b=8), paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)", font=dict(family="Segoe UI, Arial", color=INK),
+        showlegend=legend,
+    )
+    return fig
+
+
+def grafico(fig, key):
+    st.plotly_chart(fig, key=key, config={"displayModeBar": False})
+
+
+def gauge(valor, meta, key):
+    v = 0 if pd.isna(valor) else valor * 100
+    fig = go.Figure(go.Indicator(
+        mode="gauge+number", value=v,
+        number={"suffix": "%", "valueformat": ".1f", "font": {"size": 34, "color": INK}},
+        gauge={
+            "axis": {"range": [0, 100], "tickwidth": 0, "tickfont": {"size": 10, "color": MUTED}},
+            "bar": {"color": NAVY, "thickness": 0.28},
+            "bgcolor": "white", "borderwidth": 0,
+            "steps": [
+                {"range": [0, meta - 5], "color": "#F7BFC1"},
+                {"range": [meta - 5, meta], "color": "#FBE7A8"},
+                {"range": [meta, 100], "color": "#BDE3CB"},
+            ],
+            "threshold": {"line": {"color": INK, "width": 3}, "thickness": 0.8, "value": meta},
+        },
+    ))
+    base_layout(fig, h=210)
+    fig.update_layout(margin=dict(l=20, r=20, t=20, b=0))
+    grafico(fig, key)
+
+
+def donut(cumplido, pendiente, nombre_ok, key):
+    tot = cumplido + pendiente
+    pct = cumplido / tot if tot > 0 else 0
+    fig = go.Figure(go.Pie(
+        labels=[nombre_ok, "Pendiente"], values=[cumplido, max(pendiente, 0)], hole=0.74,
+        marker=dict(colors=[NAVY, RED], line=dict(color="white", width=2)),
+        textinfo="none", sort=False, direction="clockwise",
+        hovertemplate="%{label}: " + MONEDA + " %{value:,.0f}<extra></extra>",
+    ))
+    fig.add_annotation(text=f"<b>{pct * 100:.0f}%</b>", x=0.5, y=0.54, showarrow=False,
+                       font=dict(size=34, color=NAVY))
+    fig.add_annotation(text=nombre_ok.lower(), x=0.5, y=0.38, showarrow=False,
+                       font=dict(size=12, color=MUTED))
+    base_layout(fig, h=235)
+    grafico(fig, key)
+
+
+def pie(d, col, val, key):
+    fig = go.Figure(go.Pie(
+        labels=d[col], values=d[val], hole=0.0, sort=False,
+        marker=dict(colors=PALETA[: len(d)], line=dict(color="white", width=2)),
+        textinfo="percent", textfont=dict(color="white", size=13),
+        hovertemplate="%{label}<br>" + MONEDA + " %{value:,.0f}<extra></extra>",
+    ))
+    base_layout(fig, h=235, legend=True)
+    fig.update_layout(legend=dict(orientation="h", y=-0.08, font=dict(size=11)),
+                      margin=dict(l=4, r=4, t=4, b=34))
+    grafico(fig, key)
+
+
+def stats(filas):
+    out = []
+    for f in filas:
+        a, b = f[0], f[1]
+        t = f[2] if len(f) > 2 and f[2] else ""
+        val = f'<b class="tip" title="{t}">{b}</b>' if t else f"<b>{b}</b>"
+        out.append(f'<div class="srow"><span>{a}</span>{val}</div>')
+    return "<div>" + "".join(out) + "</div>"
+
+
+def par(a_lab, a_val, b_lab, b_val, a_tip="", b_tip=""):
+    return (f'<div class="pair"><div><div class="pl">{a_lab}</div>'
+            f'<div class="pv tip" title="{a_tip}" style="color:{NAVY}">{a_val}</div></div>'
+            f'<div><div class="pl">{b_lab}</div>'
+            f'<div class="pv tip" title="{b_tip}" style="color:{RED}">{b_val}</div></div></div>')
+
+
+COL_ESTADO_PO = {"Atendida": GREEN, "Atendida parcial": AMBAR, "Pendiente de atención": RED}
+COL_ESTADO_ITEM = {"Atendido": GREEN, "Atendido parcial": AMBAR, "Pendiente de atención": RED}
+
+
+def donut_estados(etiquetas, valores, colores, centro, sub, key):
+    fig = go.Figure(go.Pie(
+        labels=etiquetas, values=valores, hole=0.68, sort=False, direction="clockwise",
+        marker=dict(colors=colores, line=dict(color="white", width=2)), textinfo="none",
+        hovertemplate="%{label}<br>%{value:,} (%{percent})<extra></extra>",
+    ))
+    fig.add_annotation(text=f"<b>{centro}</b>", x=0.5, y=0.56, showarrow=False, font=dict(size=30, color=NAVY))
+    fig.add_annotation(text=sub, x=0.5, y=0.40, showarrow=False, font=dict(size=12, color=MUTED))
+    base_layout(fig, h=290, legend=True)
+    fig.update_layout(legend=dict(orientation="h", y=-0.05, font=dict(size=10)), margin=dict(l=4, r=4, t=4, b=70))
+    grafico(fig, key)
+
+
+def reporte_fill_rate():
+    cont_hero = st.container(key="card_hero")
+
+    with st.container(key="card_filtros"):
+        f1, f2, f3, f4, f5, f6 = st.columns([1.35, 1, 1, 1, 1.4, 0.95])
+        with f6:
+            st.markdown('<div style="height:1.75rem"></div>', unsafe_allow_html=True)
+            solo_vencidas = st.checkbox(
+                "Solo entregas vencidas", value=SOLO_VENCIDAS_DEFECTO, key="f_vencidas",
+                help=f"Mide solo las líneas cuya fecha de entrega (SO Delivery Date) ya llegó a la fecha de corte "
+                     f"({corte:%d/%m/%Y}). Desmárcalo para incluir también las entregas futuras.",
+            )
+
+        g_base = lineas[lineas["Entrega"] <= corte] if solo_vencidas else lineas
+        if g_base.empty:
+            st.warning("No hay datos para mostrar.")
+            st.stop()
+
+        f_min, f_max = g_base["Entrega"].min().date(), g_base["Entrega"].max().date()
+        meses_base = sorted(g_base["Mes"].dropna().unique())
+        opciones_mes = ["Todo el periodo"] + [mes_label(pd.Timestamp(m)) for m in reversed(meses_base)]
+        mapa_mes = {mes_label(pd.Timestamp(m)): pd.Timestamp(m) for m in meses_base}
+        tag = int(solo_vencidas)
+
+        with f1:
+            rango = st.date_input(
+                "Fecha de entrega (SO Delivery Date)", value=(f_min, f_max), min_value=f_min, max_value=f_max,
+                key=f"f_fecha_{tag}", help="Día o rango. Para un día puntual haz clic dos veces en la misma fecha.",
+            )
+        with f2:
+            periodo = st.selectbox("Periodo (mes de entrega)", opciones_mes, key=f"f_periodo_{tag}")
+        with f3:
+            sel_fam = st.multiselect("Familia", sorted(lineas["Familia"].unique()), key="f_fam", placeholder="Todas")
+        with f4:
+            sel_alm = st.multiselect("Almacén (SOE Site)", sorted(lineas["Almacén"].unique()), key="f_alm",
+                                     placeholder="Todos")
+        with f5:
+            sel_site = st.multiselect("SO Site", sorted(lineas["Sitio"].unique()), key="f_site", placeholder="Todos")
+
+    g_ctx = g_base
+    if sel_fam:
+        g_ctx = g_ctx[g_ctx["Familia"].isin(sel_fam)]
+    if sel_alm:
+        g_ctx = g_ctx[g_ctx["Almacén"].isin(sel_alm)]
+    if sel_site:
+        g_ctx = g_ctx[g_ctx["Sitio"].isin(sel_site)]
+
+    if g_ctx.empty:
+        st.warning("No hay datos con los filtros seleccionados.")
+        st.stop()
+
+    if periodo == "Todo el periodo":
+        g_p, g_prev = g_ctx, None
+    else:
+        m_sel = mapa_mes[periodo]
+        g_p = g_ctx[g_ctx["Mes"] == m_sel]
+        prev = g_ctx[g_ctx["Mes"] == (m_sel - pd.DateOffset(months=1))]
+        g_prev = prev if not prev.empty else None
+
+    if isinstance(rango, (tuple, list)):
+        d_ini = rango[0]
+        d_fin = rango[1] if len(rango) == 2 else rango[0]
+    else:
+        d_ini = d_fin = rango
+
+    etiqueta = periodo
+    if (d_ini, d_fin) != (f_min, f_max):
+        g_p = g_p[(g_p["Entrega"].dt.date >= d_ini) & (g_p["Entrega"].dt.date <= d_fin)]
+        g_prev = None
+        etiqueta = f"{d_ini:%d/%m/%Y}" if d_ini == d_fin else f"{d_ini:%d/%m/%Y} – {d_fin:%d/%m/%Y}"
+
+    if g_p.empty:
+        st.warning("No hay líneas con esa combinación de filtros.")
+        st.stop()
+
+    K = kpis(g_p)
+    KP = kpis(g_prev) if g_prev is not None else None
+
+    def prev_val(k):
+        return KP[k] if KP is not None else None
+
+    partes = []
+    if sel_fam:
+        partes.append(f"Familia: {', '.join(sel_fam)}")
+    if sel_alm:
+        partes.append(f"Almacén: {', '.join(sel_alm)}")
+    if sel_site:
+        partes.append(f"Site: {', '.join(sel_site)}")
+    filtros_txt = " · ".join(partes) or "Todas las familias, almacenes y sites"
+
+    with cont_hero:
+        st.markdown(
+            f'<p class="hero-t" title="Data, Análisis, Visibilidad, Núcleo operativo, Control e Inteligencia logística">'
+            f'📊 Da Vinci - Gestión de Abastecimiento</p>'
+            f'<p class="hero-s">Reporte: {REPORTES[0]} · Compras (SO vs RN) · Despachos (RN vs OF) · Confirmación (OF vs RNO) · Montos en {MONEDA} · '
+            f'Corte {corte:%d/%m/%Y} ({"solo entregas vencidas" if solo_vencidas else "incluye entregas futuras"}) · '
+            f'{filtros_txt}</p>'
+            f'<span class="hero-tag">{etiqueta}</span>',
+            unsafe_allow_html=True,
+        )
+
+    def contenido_eficiencia(pref, sub, valor, meta, filas, ok, pend, nombre_ok, nombre_pend,
+                             pie_df, pie_col, pie_val, pie_titulo, pie_vacio, tip_ok="", tip_pend=""):
+        st.caption(sub)
+        c_g, c_s = st.columns([1.15, 1])
+        with c_g:
+            gauge(valor, meta, f"{pref}_g")
+        with c_s:
+            st.markdown(stats(filas), unsafe_allow_html=True)
+        c_d, c_p = st.columns(2)
+        with c_d:
+            st.markdown('<div class="ct">Cumplimiento valorizado</div>', unsafe_allow_html=True)
+            donut(ok, pend, nombre_ok, f"{pref}_d")
+            st.markdown(par(nombre_ok, fmt_monto(ok), nombre_pend, fmt_monto(pend), tip_ok, tip_pend),
+                        unsafe_allow_html=True)
+        with c_p:
+            st.markdown(f'<div class="ct">{pie_titulo}</div>', unsafe_allow_html=True)
+            if pie_df.empty:
+                st.info(pie_vacio)
+            else:
+                pie(pie_df, pie_col, pie_val, f"{pref}_p")
+
+    SUFIJO_TOPE = "; con tope por línea" if TOPE_LINEA else ""
+
+    def tip_cantidad(atendidas, pedidas):
+        return (f"Unidades {atendidas} ÷ unidades {pedidas}, sumando todas las líneas sin distinguir la unidad de medida"
+                f"{SUFIJO_TOPE}")
+
+    @st.dialog("Eficiencia de compras · SO vs RN", width="large")
+    def dlg_compras():
+        pg = top_y_otros(resumen_por(g_p, "Grupo"), "Grupo", "Brecha compras")
+        t_ok = pct_de(K["rn_c"], K["so"], "solicitado (SO)")
+        t_br = pct_de(K["brecha_c"], K["so"], "solicitado (SO)")
+        contenido_eficiencia(
+            "dc", "Fill Rate: SO solicitado vs RN recepcionado en almacén", K["fr"], META_COMPRAS,
+            [("Solicitado (SO)", fmt_monto(K["so"])),
+             ("Recepcionado (≤ SO)", fmt_monto(K["rn_c"]), t_ok),
+             ("Brecha", fmt_monto(K["brecha_c"]), t_br),
+             ("Cumplimiento por cantidad", fmt_pct(K["cq_c"]), tip_cantidad("recepcionadas", "solicitadas")),
+             ("Meta", f"{META_COMPRAS}%")],
+            K["rn_c"], K["brecha_c"], "Recepcionado", "Pendiente",
+            pg, "Grupo", "Brecha compras", "Brecha de compras por grupo", "Sin brecha de compras en el periodo.",
+            t_ok, t_br,
+        )
+
+    @st.dialog("Eficiencia de despacho · RN vs OF", width="large")
+    def dlg_despacho():
+        ps = top_y_otros(resumen_por(g_p, "Sitio"), "Sitio", "Brecha despacho")
+        t_ok = pct_de(K["of_c"], K["rn"], "recepcionado (RN)")
+        t_br = pct_de(K["brecha_d"], K["rn"], "recepcionado (RN)")
+        contenido_eficiencia(
+            "dd", "Eficiencia: RN recepcionado vs OF despachado a sitio", K["ef"], META_DESPACHO,
+            [("Recepcionado (RN)", fmt_monto(K["rn"])),
+             ("Despachado (OF)", fmt_monto(K["of_c"]), t_ok),
+             ("Por despachar", fmt_monto(K["brecha_d"]), t_br),
+             ("Cumplimiento por cantidad", fmt_pct(K["cq_d"]), tip_cantidad("despachadas", "recepcionadas")),
+             ("Meta", f"{META_DESPACHO}%")],
+            K["of_c"], K["brecha_d"], "Despachado", "Por despachar",
+            ps, "Sitio", "Brecha despacho", "Stock por despachar por sitio", "Sin saldo por despachar en el periodo.",
+            t_ok, t_br,
+        )
+
+    @st.dialog("Confirmación en operación · OF vs RNO", width="large")
+    def dlg_confirmacion():
