@@ -1,8 +1,8 @@
 """
-TRAZABILIDAD BASE + TRAZABILIDAD BASE BI (CON INYECCIÓN EN PLANTILLA)
-- Lee desde DATA (actualizado por PAC a las 09:00 AM)
-- Procesa filtros, duplicados, repartos y ajustes de Almacén Lima
-- Inyecta los resultados limpios en la plantilla corporativa (PLANTILLA)
+TRAZABILIDAD BASE + TRAZABILIDAD BASE BI (VERSION LOCAL ONDRIVE / DATA)
+- Lee el archivo maestro actualizado por PAC directamente desde la carpeta local DATA (09:00 AM).
+- Procesa filtros, duplicados, repartos y ajustes de Almacén Lima.
+- Inyecta los resultados limpios en la plantilla corporativa (PLANTILLA).
 - Guarda los reportes finales formateados en OUTPUT para que PAC los suba a SharePoint.
 """
 import unicodedata
@@ -11,7 +11,7 @@ from pathlib import Path
 from openpyxl import load_workbook
 
 # ======================================================
-# CONFIGURACION DE RUTAS Y DIRECTORIOS
+# CONFIGURACION DE RUTAS SEGÚN TU ESTRUCTURA
 # ======================================================
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -25,10 +25,11 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 PLANTILLA_DIR.mkdir(parents=True, exist_ok=True)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
+# Ruta exacta donde PAC refresca el archivo maestro todos los días
 SOURCE_FILE = DATA_DIR / "Trazabilidad_Food-FB.xlsx"
 PLANTILLA_REPORTE = PLANTILLA_DIR / "Resumen_Trazabilidad_.xlsx"
 
-# Archivos temporales o intermedios / Finales en OUTPUT
+# Archivos finales en OUTPUT
 OUTPUT_FILE = OUTPUT_DIR / "TRAZABILIDAD_BASE.xlsx"
 OUTPUT_FILE_BI = OUTPUT_DIR / "Trazabilidad base BI.xlsx"
 
@@ -36,13 +37,16 @@ REPORTE_FINAL_BASE = OUTPUT_DIR / "Resumen_Trazabilidad_Final.xlsx"
 REPORTE_FINAL_BI = OUTPUT_DIR / "Resumen_Trazabilidad_BI_Final.xlsx"
 
 # ======================================================
-# CARGAR DATA FABRIC
+# CARGAR DATA FABRIC DESDE LA CARPETA DATA
 # ======================================================
 
-print("\nLeyendo Data_Fabric desde la carpeta DATA...")
+print("\nLeyendo Data_Fabric desde la carpeta DATA (actualizada por PAC)...")
 
 if not SOURCE_FILE.exists():
-    raise FileNotFoundError(f"No se encontró el archivo fuente en: {SOURCE_FILE}")
+    raise FileNotFoundError(
+        f"No se encontró el archivo fuente en: {SOURCE_FILE}. "
+        "Asegúrate de que PAC haya sincronizado el archivo en la carpeta DATA."
+    )
 
 df = pd.read_excel(
     SOURCE_FILE,
@@ -278,49 +282,41 @@ def generar_y_formatear_trazabilidad(df_comun, modo, archivo_salida_base, archiv
 
     df = df[COLUMNAS_FINALES]
 
-    # 1. Guardar primero el reporte base intermedio en OUTPUT
+    # 1. Guardar reporte base intermedio
     df.to_excel(archivo_salida_base, index=False)
     print(f"Reporte base guardado: {archivo_salida_base}")
 
-    # 2. Aplicar la plantilla corporativa manteniendo formatos, pestañas y tablas dinámicas
+    # 2. Aplicar plantilla corporativa con tablas dinámicas y formato
     if PLANTILLA_REPORTE.exists():
         print(f"Aplicando plantilla corporativa para {nombre}...")
-        
-        # Cargamos la plantilla con openpyxl preservando fórmulas y macros/estructuras de tablas
         wb = load_workbook(PLANTILLA_REPORTE)
         
         if "RptTrazabilidad" in wb.sheetnames:
             ws = wb["RptTrazabilidad"]
-            
-            # Limpiamos los datos antiguos de la hoja de trazabilidad a partir de la fila 2
-            # Asumiendo que la fila 1 son los encabezados
             max_row = ws.max_row
             if max_row >= 2:
                 for row in ws.iter_rows(min_row=2, max_row=max_row, min_col=1, max_col=ws.max_column):
                     for cell in row:
                         cell.value = None
                         
-            # Inyectamos los nuevos datos limpios fila por fila
-            # Encabezados
             for col_idx, col_name in enumerate(df.columns, 1):
                 ws.cell(row=1, column=col_idx, value=col_name)
                 
-            # Filas de datos
             for row_idx, row_data in enumerate(df.values, 2):
                 for col_idx, val in enumerate(row_data, 1):
                     ws.cell(row=row_idx, column=col_idx, value=val)
                     
             wb.save(archivo_final)
-            print(f"Reporte final con formato generado exitosamente en OUTPUT: {archivo_final} ({len(df):,} registros)")
+            print(f"Reporte final formateado en OUTPUT: {archivo_final} ({len(df):,} registros)")
         else:
-            print(f"Advertencia: No se encontró la pestaña 'RptTrazabilidad' en la plantilla. Se guarda el archivo plano.")
+            print("Advertencia: No se encontró la pestaña 'RptTrazabilidad'. Guardando plano.")
             df.to_excel(archivo_final, index=False)
     else:
-        print(f"Aviso: No se encontró la plantilla en {PLANTILLA_REPORTE}. Se guarda el archivo sin plantilla.")
+        print(f"Aviso: No se encontró la plantilla en {PLANTILLA_REPORTE}. Guardando plano.")
         df.to_excel(archivo_final, index=False)
 
 # ======================================================
-# EJECUCIÓN DE AMBOS REPORTES (BASE Y BI)
+# EJECUCIÓN GENERAL
 # ======================================================
 
 REPORTES_A_GENERAR = [
@@ -331,4 +327,4 @@ REPORTES_A_GENERAR = [
 for modo, archivo_base, archivo_final, nombre in REPORTES_A_GENERAR:
     generar_y_formatear_trazabilidad(df, modo, archivo_base, archivo_final, nombre)
 
-print("\nProceso completo de limpieza, procesamiento y aplicación de plantilla finalizado.")
+print("\n¡Proceso local en OneDrive finalizado con éxito!")
