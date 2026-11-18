@@ -375,10 +375,10 @@ def enviar_reportes_por_correo():
     msg.set_content("Hola, adjunto los 4 reportes de trazabilidad actualizados automáticamente desde la nube.")
 
     archivos = [
-        OUTPUT_FILE,
-        OUTPUT_FILE_BI,
-        REPORTE_FINAL_BASE,
-        REPORTE_FINAL_BI
+        OUTPUT_DIR / "Resumen_Trazabilidad_Final.xlsx",
+        OUTPUT_DIR / "Resumen_Trazabilidad_BI_Final.xlsx",
+        OUTPUT_DIR / "TRAZABILIDAD_BASE.xlsx",
+        OUTPUT_DIR / "Trazabilidad base BI.xlsx"
     ]
 
     for archivo in archivos:
