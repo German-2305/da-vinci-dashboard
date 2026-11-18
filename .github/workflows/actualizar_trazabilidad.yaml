@@ -30,8 +30,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install pandas requests openpyxl
 
-      # 4. Ejecutar el script de procesamiento[cite: 8]
+      # 4. Ejecutar el script de procesamiento con credenciales de correo[cite: 8]
       - name: Ejecutar script de procesamiento
+        env:
+          MAIL_REMITENTE: ${{ secrets.MAIL_REMITENTE }}
+          MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
         run: python procesar_trazabilidad.py
 
       # 5. Guardar y devolver los archivos al repositorio[cite: 8]
