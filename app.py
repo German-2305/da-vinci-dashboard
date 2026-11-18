@@ -190,3 +190,73 @@ def consolidar(df: pd.DataFrame, tope_linea: bool = True):
 
     g["Mes"] = g["Entrega"].dt.to_period("M")
     return g, corte
+
+
+# =====================================================
+# INTERFAZ STREAMLIT PRINCIPAL
+# =====================================================
+st.title("📊 Da Vinci - Gestión de Abastecimiento")
+st.markdown("Tablero ejecutivo de trazabilidad y control de cadena de suministro.")
+
+# Carga de datos
+df_raw = leer_excel()
+df_lineas, fecha_corte = consolidar(df_raw, tope_linea=TOPE_LINEA)
+
+if df_lineas.empty:
+    st.warning("El archivo de trazabilidad no contiene registros válidos para analizar.")
+    st.stop()
+
+# Filtros visuales rápidos en la parte superior
+col1, col2, col3 = st.columns(3)
+with col1:
+    sitios_disponibles = sorted(df_lineas["Sitio"].unique())
+    sitio_sel = st.multiselect("Filtrar por Sitio:", sitios_disponibles, default=sitios_disponibles)
+with col2:
+    familias_disponibles = sorted(df_lineas["Familia"].unique())
+    familia_sel = st.multiselect("Filtrar por Familia:", familias_disponibles, default=familias_disponibles)
+with col3:
+    meses_disponibles = sorted(df_lineas["Mes"].dropna().astype(str).unique())
+    mes_sel = st.multiselect("Filtrar por Mes:", meses_disponibles, default=meses_disponibles)
+
+# Aplicar filtros
+df_filtrado = df_lineas[
+    df_lineas["Sitio"].isin(sitio_sel) & 
+    df_lineas["Familia"].isin(familia_sel) & 
+    df_lineas["Mes"].astype(str).isin(mes_sel)
+]
+
+# Métricas principales ejecutivas
+st.markdown("---")
+m1, m2, m3, m4 = st.columns(4)
+
+total_so = df_filtrado["SO"].sum()
+total_rn = df_filtrado["RN_c"].sum()
+total_of = df_filtrado["OF_c"].sum()
+total_rno = df_filtrado["RNO_c"].sum()
+
+fill_compras = (total_rn / total_so * 100) if total_so > 0 else 0
+eficiencia_despacho = (total_of / total_rn * 100) if total_rn > 0 else 0
+confirmacion_op = (total_rno / total_of * 100) if total_of > 0 else 0
+
+m1.metric("Volumen Solicitado (SO)", f"{MONEDA} {total_so:,.2f}")
+m2.metric("Fill Rate Compras (RN vs SO)", f"{fill_compras:.1f}%", f"Meta: {META_COMPRAS}%")
+m3.metric("Eficiencia Despachos (OF vs RN)", f"{eficiencia_despacho:.1f}%", f"Meta: {META_DESPACHO}%")
+m4.metric("Confirmación Operación (RNO vs OF)", f"{confirmacion_op:.1f}%", f"Meta: {META_CONFIRMACION}%")
+
+# Gráfico resumen por mes
+st.markdown("### 📈 Comportamiento Global por Mes")
+if not df_filtrado.empty:
+    df_mes = df_filtrado.groupby(df_filtrado["Mes"].astype(str))[[ "SO", "RN_c", "OF_c", "RNO_c" ]].sum().reset_index()
+    
+    fig = go.Figure()
+    fig.add_trace(go.Bar(x=df_mes["Mes"], y=df_mes["SO"], name="Solicitado (SO)", marker_color=NAVY))
+    fig.add_trace(go.Bar(x=df_mes["Mes"], y=df_mes["RN_c"], name="Recibido (RN)", marker_color=GREEN))
+    fig.add_trace(go.Bar(x=df_mes["Mes"], y=df_mes["OF_c"], name="Despachado (OF)", marker_color=STEEL))
+    
+    fig.update_layout(barmode="group", template="plotly_white", margin=dict(t=20, b=20, l=20, r=20))
+    st.plotly_chart(fig, use_container_width=True)
+else:
+    st.info("No hay datos disponibles para mostrar con los filtros seleccionados.")
+
+st.markdown("---")
+st.caption("Da Vinci Supply Chain Dashboard - Conectado directamente al entorno cloud.")
