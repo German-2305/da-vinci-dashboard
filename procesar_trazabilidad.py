@@ -1,17 +1,18 @@
 """
-TRAZABILIDAD BASE + TRAZABILIDAD BASE BI (VERSION LOCAL ONDRIVE / DATA)
-- Lee el archivo maestro actualizado por PAC directamente desde la carpeta local DATA (09:00 AM).
+TRAZABILIDAD BASE + TRAZABILIDAD BASE BI (VERSION DEFINITIVA CLOUD & LOCAL)
+- Descarga automáticamente el archivo maestro desde tu OneDrive/SharePoint institucional y lo guarda en la carpeta DATA.
 - Procesa filtros, duplicados, repartos y ajustes de Almacén Lima.
 - Inyecta los resultados limpios en la plantilla corporativa (PLANTILLA).
-- Guarda los reportes finales formateados en OUTPUT para que PAC los suba a SharePoint.
+- Guarda los reportes finales formateados en OUTPUT listos para SharePoint.
 """
 import unicodedata
+import requests
 import pandas as pd
 from pathlib import Path
 from openpyxl import load_workbook
 
 # ======================================================
-# CONFIGURACION DE RUTAS SEGÚN TU ESTRUCTURA
+# CONFIGURACION DE RUTAS Y ENLACE DE DESCARGA
 # ======================================================
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -25,7 +26,6 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 PLANTILLA_DIR.mkdir(parents=True, exist_ok=True)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-# Ruta exacta donde PAC refresca el archivo maestro todos los días
 SOURCE_FILE = DATA_DIR / "Trazabilidad_Food-FB.xlsx"
 PLANTILLA_REPORTE = PLANTILLA_DIR / "Resumen_Trazabilidad_.xlsx"
 
@@ -36,18 +36,38 @@ OUTPUT_FILE_BI = OUTPUT_DIR / "Trazabilidad base BI.xlsx"
 REPORTE_FINAL_BASE = OUTPUT_DIR / "Resumen_Trazabilidad_Final.xlsx"
 REPORTE_FINAL_BI = OUTPUT_DIR / "Resumen_Trazabilidad_BI_Final.xlsx"
 
+# Enlace directo de descarga de tu OneDrive/SharePoint
+# (Se le añade '&download=1' al final para forzar la descarga del binario)
+URL_ONEDRIVE = "https://newrestgroup-my.sharepoint.com/:f:/g/personal/almacen_lima5_newrest_eu/IgC05N3Ij54bQpFtaCz653r8AQ0LFM1aQeFY3_GSJ496OgA?e=g7rbPl&download=1"
+
+# ======================================================
+# DESCARGA AUTOMÁTICA EN LA CARPETA DATA
+# ======================================================
+
+print("\nDescargando archivo maestro actualizado desde OneDrive hacia la carpeta DATA...")
+
+try:
+    response = requests.get(URL_ONEDRIVE, timeout=60)
+    if response.status_code == 200:
+        with open(SOURCE_FILE, "wb") as f:
+            f.write(response.content)
+        print("¡Archivo descargado y guardado exitosamente en DATA/Trazabilidad_Food-FB.xlsx!")
+    else:
+        print(f"Aviso: La petición HTTP retornó código {response.status_code}. Intentando usar archivo local existente...")
+except Exception as e:
+    print(f"Error de conexión al descargar: {e}. Intentando usar archivo local existente en DATA...")
+
 # ======================================================
 # CARGAR DATA FABRIC DESDE LA CARPETA DATA
 # ======================================================
 
-print("\nLeyendo Data_Fabric desde la carpeta DATA (actualizada por PAC)...")
-
 if not SOURCE_FILE.exists():
     raise FileNotFoundError(
         f"No se encontró el archivo fuente en: {SOURCE_FILE}. "
-        "Asegúrate de que PAC haya sincronizado el archivo en la carpeta DATA."
+        "Verifica que la descarga desde OneDrive se haya completado correctamente."
     )
 
+print("Leyendo Data_Fabric...")
 df = pd.read_excel(
     SOURCE_FILE,
     sheet_name="Data_Fabric"
@@ -327,4 +347,4 @@ REPORTES_A_GENERAR = [
 for modo, archivo_base, archivo_final, nombre in REPORTES_A_GENERAR:
     generar_y_formatear_trazabilidad(df, modo, archivo_base, archivo_final, nombre)
 
-print("\n¡Proceso local en OneDrive finalizado con éxito!")
+print("\n¡Proceso completo de descarga, procesamiento e inyección finalizado con éxito!")
