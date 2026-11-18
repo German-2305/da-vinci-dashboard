@@ -25,4 +25,4 @@ jobs:
 
       - name: Ejecutar script de procesamiento
         run: |
-          python main.py
+          procesar_trazabilidad.py
