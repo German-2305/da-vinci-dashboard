@@ -592,6 +592,17 @@ def donut_estados(etiquetas, valores, colores, centro, sub, key):
     grafico(fig, key)
 
 
+def kpi_html(icono, color, titulo, valor, sub):
+    return (
+        f'<div style="background:#FFFFFF; border-radius:18px; padding:16px 22px; box-shadow:0 2px 12px rgba(30,60,90,.08); color:{INK};">'
+        f'<div style="text-align:center;"><div style="width:44px; height:44px; border-radius:50%; margin:0 auto 4px; display:flex; align-items:center; justify-content:center; font-size:1.3rem; background:{color}22">{icono}</div>'
+        f'<div style="font-weight:700; color:{INK}; font-size:0.9rem;">{titulo}</div></div>'
+        f'<div style="text-align:center;"><div style="font-weight:800; color:{INK}; font-size:1.4rem; line-height:1.5;">{valor}</div></div>'
+        f'<div style="text-align:center; color:{MUTED}; font-size:0.76rem; min-height:1.3rem;">{sub}</div>'
+        f'</div>'
+    )
+
+
 def reporte_fill_rate():
     cont_hero = st.container(key="card_hero")
 
@@ -744,4 +755,61 @@ def reporte_fill_rate():
     @st.dialog("Eficiencia de despacho · RN vs OF", width="large")
     def dlg_despacho():
         ps = top_y_otros(resumen_por(g_p, "Sitio"), "Sitio", "Brecha despacho")
-        t_ok = pct_de(K["of_
+        t_ok = pct_de(K["of_c"], K["rn"], "recepcionado (RN)")
+        t_br = pct_de(K["brecha_d"], K["rn"], "recepcionado (RN)")
+        contenido_eficiencia(
+            "dd", "Eficiencia: RN recepcionado vs OF despachado a sitio", K["ef"], META_DESPACHO,
+            [("Recepcionado (RN)", fmt_monto(K["rn"])),
+             ("Despachado (OF)", fmt_monto(K["of_c"]), t_ok),
+             ("Por despachar", fmt_monto(K["brecha_d"]), t_br),
+             ("Cumplimiento por cantidad", fmt_pct(K["cq_d"]), tip_cantidad("despachadas", "recepcionadas")),
+             ("Meta", f"{META_DESPACHO}%")],
+            K["of_c"], K["brecha_d"], "Despachado", "Por despachar",
+            ps, "Sitio", "Brecha despacho", "Stock por despachar por sitio", "Sin saldo por despachar en el periodo.",
+            t_ok, t_br,
+        )
+
+    @st.dialog("Confirmación en operación · OF vs RNO", width="large")
+    def dlg_confirmacion():
+        pe = top_y_otros(resumen_por(g_p, "Sitio"), "Sitio", "Brecha confirmación")
+        t_ok = pct_de(K["rno_c"], K["of"], "despachado (OF)")
+        t_br = pct_de(K["brecha_e"], K["of"], "despachado (OF)")
+        contenido_eficiencia(
+            "de", "OF despachado por el almacén central vs RNO confirmado por operaciones", K["ce"], META_CONFIRMACION,
+            [("Despachado (OF)", fmt_monto(K["of"])),
+             ("Confirmado (RNO)", fmt_monto(K["rno_c"]), t_ok),
+             ("Sin confirmar", fmt_monto(K["brecha_e"]), t_br),
+             ("Cumplimiento por cantidad", fmt_pct(K["cq_e"]), tip_cantidad("confirmadas", "despachadas")),
+             ("Meta", f"{META_CONFIRMACION}%")],
+            K["rno_c"], K["brecha_e"], "Confirmado", "Sin confirmar",
+            pe, "Sitio", "Brecha confirmación", "Despacho sin confirmar por sitio",
+            "Todo lo despachado está confirmado en el periodo.",
+            t_ok, t_br,
+        )
+
+    def kcol(col, icono, color, titulo, valor, delta, boton=None, ayuda=None):
+        with col:
+            st.markdown(
+                f'<div class="kitem"><div class="kico" style="background:{color}22">{icono}</div>'
+                f'<div class="klab">{titulo}</div></div>', unsafe_allow_html=True)
+            clic = False
+            if boton:
+                clic = st.button(valor, key=f"kbtn_{boton}", help=ayuda)
+            else:
+                st.markdown(f'<div class="kitem"><div class="kval">{valor}</div></div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="kitem kdelta">{delta}</div>', unsafe_allow_html=True)
+        return clic
+
+    with st.container(key="card_kpis"):
+        st.markdown(
+            '<div class="khint">Haz clic en el monto de <b>Recepcionado</b>, <b>Despachado</b> o <b>Confirmado</b> '
+            'para ver su eficiencia</div>', unsafe_allow_html=True)
+        kc = st.columns(7)
+        kcol(kc[0], "🧾", NAVY, "Solicitado (SO)", fmt_monto(K["so"]), delta_html(K["so"], prev_val("so"), "pct"))
+        abre_c = kcol(kc[1], "📥", STEEL, "Recepcionado (RN)", fmt_monto(K["rn"]),
+                      delta_html(K["rn"], prev_val("rn"), "pct"), boton="rn", ayuda="Ver eficiencia de compras (SO vs RN)")
+        abre_d = kcol(kc[2], "🚚", RED, "Despachado (OF)", fmt_monto(K["of"]),
+                      delta_html(K["of"], prev_val("of"), "pct"), boton="of", ayuda="Ver eficiencia de despacho (RN vs OF)")
+        abre_e = kcol(kc[3], "✅", GREEN, "Confirmado (RNO)", fmt_monto(K["rno"]),
+                      delta_html(K["rno"], prev_val("rno"), "pct"), boton="rno", ayuda="Ver confirmación en operación (OF vs RNO)")
+        kcol(kc[4], "🎯", NAVY, "Fill Rate Compras", fmt_pct(K["fr"]), delta_html(K["fr"], prev_val("fr"), "pp
