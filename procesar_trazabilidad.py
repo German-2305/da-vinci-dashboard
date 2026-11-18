@@ -362,7 +362,7 @@ print("\n¡Proceso completo de descarga, procesamiento e inyección finalizado c
 def enviar_reportes_por_correo():
     remitente = os.environ.get("MAIL_REMITENTE")
     password = os.environ.get("MAIL_PASSWORD")
-    destinatario = "almacen.lima5@newrest.eu"
+    destinatario = "gmaldonadob.21@gmail.com"
 
     if not remitente or not password:
         print("Aviso: No se configuraron las credenciales de correo en las variables de entorno. Omitiendo envío.")
