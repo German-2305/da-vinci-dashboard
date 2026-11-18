@@ -809,6 +809,461 @@ def reporte_fill_rate():
 
     with st.container(key="card_kpis"):
         st.markdown(
-        '<div class="khint">Haz clic en el monto de <b>Recepcionado</b>, <b>Despachado</b> o <b>Confirmado</b> para ver su eficiencia</div>', 
-        unsafe_allow_html=True
-    )
+            '<div class="khint">Haz clic en el monto de <b>Recepcionado</b>, <b>Despachado</b> o <b>Confirmado</b> '
+            'para ver su eficiencia</div>', unsafe_allow_html=True)
+        kc = st.columns(7)
+        kcol(kc[0], "🧾", NAVY, "Solicitado (SO)", fmt_monto(K["so"]), delta_html(K["so"], prev_val("so"), "pct"))
+        abre_c = kcol(kc[1], "📥", STEEL, "Recepcionado (RN)", fmt_monto(K["rn"]),
+                      delta_html(K["rn"], prev_val("rn"), "pct"), boton="rn", ayuda="Ver eficiencia de compras (SO vs RN)")
+        abre_d = kcol(kc[2], "🚚", RED, "Despachado (OF)", fmt_monto(K["of"]),
+                      delta_html(K["of"], prev_val("of"), "pct"), boton="of", ayuda="Ver eficiencia de despacho (RN vs OF)")
+        abre_e = kcol(kc[3], "✅", GREEN, "Confirmado (RNO)", fmt_monto(K["rno"]),
+                      delta_html(K["rno"], prev_val("rno"), "pct"), boton="rno", ayuda="Ver confirmación en operación (OF vs RNO)")
+        kcol(kc[4], "🎯", NAVY, "Fill Rate Compras", fmt_pct(K["fr"]), delta_html(K["fr"], prev_val("fr"), "pp"))
+        kcol(kc[5], "⚙️", RED, "Eficiencia Despacho", fmt_pct(K["ef"]), delta_html(K["ef"], prev_val("ef"), "pp"))
+        kcol(kc[6], "🏭", GREEN, "Confirmación Operación", fmt_pct(K["ce"]), delta_html(K["ce"], prev_val("ce"), "pp"))
+
+    if abre_c:
+        dlg_compras()
+    elif abre_d:
+        dlg_despacho()
+    elif abre_e:
+        dlg_confirmacion()
+
+    dim = st.radio("Analizar brechas por:", ["Sitio", "Proveedor", "Grupo", "Familia"], horizontal=True, key="dim_rank")
+    rd = resumen_por(base_dim(g_p, dim), dim)
+    if dim == "Proveedor":
+        st.caption("El análisis por proveedor excluye ALMACEN LIMA (despachos del stock); sus montos sí están en los totales.")
+
+    def barras(d, col, valor, color, key, titulo):
+        d = d[d[valor] > 0].sort_values(valor, ascending=False).head(10)
+        fig = go.Figure(go.Bar(
+            x=d[valor], y=d[col], orientation="h", marker_color=color,
+            text=[fmt_monto(v) for v in d[valor]], textposition="outside", cliponaxis=False,
+            customdata=np.stack([d["Fill Rate"] * 100, d["Eficiencia"] * 100, d["Confirmación"] * 100], axis=-1),
+            hovertemplate="%{y}<br>Brecha: " + MONEDA + " %{x:,.0f}<br>Fill Rate: %{customdata[0]:.1f}%"
+                          "<br>Eficiencia: %{customdata[1]:.1f}%<br>Confirmación: %{customdata[2]:.1f}%<extra></extra>",
+        ))
+        base_layout(fig, h=360)
+        fig.update_yaxes(autorange="reversed", title=None, tickfont=dict(size=11))
+        fig.update_xaxes(showgrid=True, gridcolor="#EEF1F4", showticklabels=False)
+        fig.update_layout(margin=dict(l=8, r=70, t=8, b=8))
+        st.markdown(f'<div class="ct">{titulo}</div>', unsafe_allow_html=True)
+        grafico(fig, key)
+
+    r1, r2, r3 = st.columns(3)
+    with r1:
+        with st.container(key="card_rank_compras"):
+            barras(rd, dim, "Brecha compras", RED, "r_compras", f"Mayor brecha de compras (SO − RN) · Top 10 {dim}")
+    with r2:
+        with st.container(key="card_rank_desp"):
+            barras(rd, dim, "Brecha despacho", NAVY, "r_desp", f"Mayor saldo por despachar (RN − OF) · Top 10 {dim}")
+    with r3:
+        with st.container(key="card_rank_conf"):
+            barras(rd, dim, "Brecha confirmación", GREEN, "r_conf", f"Mayor saldo sin confirmar (OF − RNO) · Top 10 {dim}")
+
+    tm = resumen_por(g_ctx.dropna(subset=["Mes"]), "Mes").sort_values("Mes")
+    etq = [mes_label(pd.Timestamp(m)) for m in tm["Mes"]]
+
+    d1, d2 = st.columns(2)
+    with d1:
+        with st.container(key="card_trend"):
+            st.markdown('<div class="ct">Tendencia mensual de cumplimiento</div>', unsafe_allow_html=True)
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(x=etq, y=tm["Fill Rate"] * 100, name="Fill Rate Compras", mode="lines+markers",
+                                     line=dict(color=NAVY, width=3), marker=dict(size=8)))
+            fig.add_trace(go.Scatter(x=etq, y=tm["Eficiencia"] * 100, name="Eficiencia Despacho", mode="lines+markers",
+                                     line=dict(color=RED, width=3), marker=dict(size=8)))
+            fig.add_trace(go.Scatter(x=etq, y=tm["Confirmación"] * 100, name="Confirmación Operación", mode="lines+markers",
+                                     line=dict(color=GREEN, width=3), marker=dict(size=8)))
+            fig.add_hline(y=META_COMPRAS, line_dash="dot", line_color=MUTED, annotation_text=f"Meta {META_COMPRAS}%",
+                          annotation_position="bottom right")
+            base_layout(fig, h=340, legend=True)
+            fig.update_yaxes(ticksuffix="%", gridcolor="#EEF1F4", rangemode="tozero")
+            fig.update_layout(legend=dict(orientation="h", y=-0.18))
+            grafico(fig, "t_rates")
+
+    with d2:
+        with st.container(key="card_combo"):
+            st.markdown('<div class="ct">Montos mensuales (SO · RN · OF · RNO) y Fill Rate</div>', unsafe_allow_html=True)
+            fig = make_subplots(specs=[[{"secondary_y": True}]])
+            fig.add_trace(go.Bar(x=etq, y=tm["SO"], name="Solicitado", marker_color=STEEL), secondary_y=False)
+            fig.add_trace(go.Bar(x=etq, y=tm["RN"], name="Recepcionado", marker_color=NAVY), secondary_y=False)
+            fig.add_trace(go.Bar(x=etq, y=tm["OF_c"], name="Despachado", marker_color=PINK), secondary_y=False)
+            fig.add_trace(go.Bar(x=etq, y=tm["RNO_c"], name="Confirmado", marker_color=GREEN), secondary_y=False)
+            fig.add_trace(go.Scatter(x=etq, y=tm["Fill Rate"] * 100, name="Fill Rate %", mode="lines+markers",
+                                     line=dict(color=RED, width=3),
+                                     marker=dict(size=8, color="white", line=dict(color=RED, width=2))),
+                          secondary_y=True)
+            base_layout(fig, h=340, legend=True)
+            fig.update_layout(barmode="group", legend=dict(orientation="h", y=-0.18))
+            fig.update_yaxes(title_text=f"Monto ({MONEDA})", gridcolor="#EEF1F4", secondary_y=False)
+            fig.update_yaxes(ticksuffix="%", showgrid=False, rangemode="tozero", secondary_y=True)
+            grafico(fig, "t_combo")
+
+    VISTAS_TABLA = {
+        "Por sitio": "Sitio",
+        "Por proveedor": "Proveedor",
+        "Por familia": "Familia",
+        "Por almacén (SOE Site)": "Almacén",
+        "Por mes": "Mes",
+    }
+
+    with st.container(key="card_tabla"):
+        vista = st.radio("Ver detalle:", list(VISTAS_TABLA), horizontal=True, key="vista_tabla")
+        col_t = VISTAS_TABLA[vista]
+        st.markdown(f'<div class="ct">Detalle {vista.lower()}</div>', unsafe_allow_html=True)
+
+        rt = resumen_por(base_dim(g_p, col_t), col_t)
+        if col_t == "Mes":
+            rt = rt.sort_values("Mes")
+            rt["Mes"] = rt["Mes"].map(lambda m: mes_label(pd.Timestamp(m)))
+        else:
+            rt = rt.sort_values("SO", ascending=False)
+        if col_t == "Proveedor":
+            st.caption("Excluye ALMACEN LIMA (despachos del stock); sus montos sí están en los totales.")
+
+        tabla = rt.copy()
+        tabla["Fill Rate %"] = tabla["Fill Rate"] * 100
+        tabla["Eficiencia %"] = tabla["Eficiencia"] * 100
+        tabla["Confirmación %"] = tabla["Confirmación"] * 100
+        tabla = tabla[[col_t, "SO", "RN", "Fill Rate %", "OF", "Eficiencia %", "RNO", "Confirmación %",
+                       "Brecha compras", "Brecha despacho", "Brecha confirmación"]]
+        tabla = tabla.rename(columns={"SO": "Solicitado", "RN": "Recepcionado", "OF": "Despachado", "RNO": "Confirmado"})
+        st.dataframe(
+            tabla, hide_index=True,
+            column_config={
+                "Solicitado": st.column_config.NumberColumn(f"Solicitado ({MONEDA})", format="%.0f"),
+                "Recepcionado": st.column_config.NumberColumn(f"Recepcionado ({MONEDA})", format="%.0f"),
+                "Despachado": st.column_config.NumberColumn(f"Despachado ({MONEDA})", format="%.0f"),
+                "Brecha compras": st.column_config.NumberColumn(f"Brecha compras ({MONEDA})", format="%.0f"),
+                "Brecha despacho": st.column_config.NumberColumn(f"Brecha despacho ({MONEDA})", format="%.0f"),
+                "Confirmado": st.column_config.NumberColumn(f"Confirmado ({MONEDA})", format="%.0f"),
+                "Brecha confirmación": st.column_config.NumberColumn(f"Sin confirmar ({MONEDA})", format="%.0f"),
+                "Fill Rate %": st.column_config.ProgressColumn("Fill Rate", min_value=0, max_value=100, format="%.1f%%"),
+                "Eficiencia %": st.column_config.ProgressColumn("Eficiencia", min_value=0, max_value=100, format="%.1f%%"),
+                "Confirmación %": st.column_config.ProgressColumn("Confirmación", min_value=0, max_value=100, format="%.1f%%"),
+            },
+        )
+        buf = io.BytesIO()
+        with pd.ExcelWriter(buf, engine="openpyxl") as w:
+            tabla.to_excel(w, index=False, sheet_name=vista[:31])
+        st.download_button("⬇️ Descargar tabla (Excel)", buf.getvalue(), f"detalle_{col_t.lower()}.xlsx",
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+    corte_str_exp = corte.strftime("%d/%m/%Y")
+    with st.expander("¿Cómo se calculan los KPIs?"):
+        st.markdown(
+            f"""
+- **Todo es valorizado** con las columnas *Total Price* ({MONEDA}), consolidadas por línea (pedido + ítem).
+- **Fill Rate Compras** = RN recepcionado ÷ SO solicitado.
+- **Eficiencia de Despacho** = OF despachado ÷ RN recepcionado.
+- **Confirmación en Operación** = RNO confirmado por operaciones ÷ OF despachado por el almacén central.
+- **Brecha de compras** = SO − RN. **Saldo por despachar** = RN − OF. **Despacho sin confirmar** = OF − RNO.
+- Tope 100% por línea.
+- **Solo entregas vencidas** (casillero en los filtros): mide únicamente las líneas cuya fecha de entrega es menor o igual a {corte_str_exp}.
+            """
+        )
+
+    return locals()
+
+
+def reporte_proveedores():
+    cont_hero = st.container(key="card_hero")
+
+    base = clasificar_items(items_po, corte)
+    if base.empty:
+        st.warning("No hay POs vencidas para evaluar.")
+        st.stop()
+    en_plazo = items_po.loc[items_po["Fecha PO"] > corte, "PO"].nunique()
+
+    f_min, f_max = base["Fecha PO"].min().date(), base["Fecha PO"].max().date()
+    meses_base = sorted(base["Mes"].dropna().unique())
+    opciones_mes = ["Todo el periodo"] + [mes_label(pd.Timestamp(m)) for m in reversed(meses_base)]
+    mapa_mes = {mes_label(pd.Timestamp(m)): pd.Timestamp(m) for m in meses_base}
+
+    with st.container(key="card_filtros"):
+        f1, f2, f3, f4, f5 = st.columns([1.35, 1, 1.7, 1, 1])
+        with f1:
+            rango = st.date_input(
+                "Fecha de entrega (PO Delivery Date)", value=(f_min, f_max), min_value=f_min, max_value=f_max,
+                key="p_fecha", help="Día o rango. Para un día puntual haz clic dos veces en la misma fecha.",
+            )
+        with f2:
+            periodo = st.selectbox("Periodo (mes de entrega)", opciones_mes, key="p_periodo")
+        with f3:
+            sel_prov = st.multiselect("Proveedor", sorted(base["Proveedor"].unique()), key="p_prov", placeholder="Todos")
+        with f4:
+            sel_fam = st.multiselect("Familia", sorted(base["Familia"].unique()), key="p_fam", placeholder="Todas")
+        with f5:
+            sel_alm = st.multiselect("Almacén (SOE Site)", sorted(base["Almacén"].unique()), key="p_alm",
+                                     placeholder="Todos")
+
+    it_ctx = base
+    if sel_prov:
+        it_ctx = it_ctx[it_ctx["Proveedor"].isin(sel_prov)]
+    if sel_fam:
+        it_ctx = it_ctx[it_ctx["Familia"].isin(sel_fam)]
+    if sel_alm:
+        it_ctx = it_ctx[it_ctx["Almacén"].isin(sel_alm)]
+    if it_ctx.empty:
+        st.warning("No hay datos con los filtros seleccionados.")
+        st.stop()
+
+    it_f = it_ctx
+    if periodo != "Todo el periodo":
+        it_f = it_f[it_f["Mes"] == mapa_mes[periodo]]
+    if isinstance(rango, (tuple, list)):
+        d_ini = rango[0]
+        d_fin = rango[1] if len(rango) == 2 else rango[0]
+    else:
+        d_ini = d_fin = rango
+    etiqueta = periodo
+    if (d_ini, d_fin) != (f_min, f_max):
+        it_f = it_f[(it_f["Fecha PO"].dt.date >= d_ini) & (it_f["Fecha PO"].dt.date <= d_fin)]
+        d_ini_str = d_ini.strftime("%d/%m/%Y")
+        d_fin_str = d_fin.strftime("%d/%m/%Y")
+        etiqueta = d_ini_str if d_ini == d_fin else f"{d_ini_str} – {d_fin_str}"
+    if it_f.empty:
+        st.warning("No hay POs con esa combinación de filtros.")
+        st.stop()
+
+    pos = resumir_pos(it_f)
+    K = kpis_po(pos, it_f)
+
+    partes = []
+    if sel_prov:
+        partes.append(f"Proveedor: {', '.join(sel_prov)}")
+    if sel_fam:
+        partes.append(f"Familia: {', '.join(sel_fam)}")
+    if sel_alm:
+        partes.append(f"Almacén: {', '.join(sel_alm)}")
+    filtros_txt = " · ".join(partes) or "Todos los proveedores, familias y almacenes"
+    corte_str_hero_prov = corte.strftime("%d/%m/%Y")
+    with cont_hero:
+        st.markdown(
+            f'<p class="hero-t" title="Data, Análisis, Visibilidad, Núcleo operativo, Control e Inteligencia logística">'
+            f'📊 Da Vinci - Gestión de Abastecimiento</p>'
+            f'<p class="hero-s">Reporte: {REPORTES[1]} · ¿Se atendió la PO completa? (RN vs PO) · '
+            f'Corte {corte_str_hero_prov} · solo POs vencidas ({en_plazo:,} POs aún en plazo no se evalúan) · {filtros_txt}</p>'
+            f'<span class="hero-tag">{etiqueta}</span>',
+            unsafe_allow_html=True,
+        )
+
+    kpi_defs = [
+        ("📋", NAVY, "POs evaluadas", f"{K['pos']:,}", f"{K['items']:,} ítems"),
+        ("✅", GREEN, "POs atendidas", fmt_pct(K["p_at"]), f"{K['pos_at']:,} de {K['pos']:,} POs"),
+        ("🧩", AMBAR, "POs atendidas parciales", fmt_pct(K["p_parc"]), f"{K['pos_parc']:,} POs"),
+        ("⏳", RED, "POs pendientes de atención", fmt_pct(K["p_pend"]), f"{K['pos_pend']:,} POs sin RN"),
+        ("📦", NAVY, "Cumplimiento por cantidad", fmt_pct(K["cq"]), "unidades atendidas ÷ pedidas"),
+        ("💰", GREEN, "Cumplimiento valorizado", fmt_pct(K["cv"]), f"pendiente {fmt_monto(K['monto_pend'])}"),
+    ]
+    with st.container(key="card_kpis"):
+        kc = st.columns(len(kpi_defs))
+        for col, (ic, co, ti, va, su) in zip(kc, kpi_defs):
+            with col:
+                st.markdown(kpi_html(ic, co, ti, va, su), unsafe_allow_html=True)
+
+    cnt_po = pos["Estado PO"].value_counts().reindex(ESTADOS_PO).fillna(0).astype(int)
+    cnt_it = it_f["Estado ítem"].value_counts().reindex(ESTADOS_ITEM).fillna(0).astype(int)
+
+    a1, a2, a3 = st.columns([1.5, 1, 1.1])
+    with a1:
+        with st.container(key="card_p_gauge"):
+            st.markdown('<div class="ct">Cumplimiento de POs</div>'
+                        '<div class="cs">PO atendida: todos sus ítems con RN y toda la cantidad pedida</div>',
+                        unsafe_allow_html=True)
+            c_g, c_s = st.columns([1.15, 1])
+            with c_g:
+                gauge(K["p_at"], META_PROVEEDORES, "pv_gauge")
+            with c_s:
+                st.markdown(stats([
+                    ("POs evaluadas", f"{K['pos']:,}"),
+                    ("Atendidas", f"{K['pos_at']:,}", pct_de(K["pos_at"], K["pos"], "total de POs")),
+                    ("Atendidas parciales", f"{K['pos_parc']:,}", pct_de(K["pos_parc"], K["pos"], "total de POs")),
+                    ("Pendientes de atención", f"{K['pos_pend']:,}", pct_de(K["pos_pend"], K["pos"], "total de POs")),
+                    ("Meta", f"{META_PROVEEDORES}%"),
+                ]), unsafe_allow_html=True)
+    with a2:
+        with st.container(key="card_p_estado_po"):
+            st.markdown('<div class="ct">Estado de las POs</div>', unsafe_allow_html=True)
+            donut_estados(list(cnt_po.index), list(cnt_po.values), [COL_ESTADO_PO[e] for e in cnt_po.index],
+                          fmt_pct(K["p_at"], 0), "POs atendidas", "pv_estado_po")
+    with a3:
+        with st.container(key="card_p_estado_item"):
+            st.markdown('<div class="ct">Estado de los ítems de las POs</div>', unsafe_allow_html=True)
+            donut_estados(list(cnt_it.index), list(cnt_it.values), [COL_ESTADO_ITEM[e] for e in cnt_it.index],
+                          fmt_pct(K["p_items_at"], 0), "ítems atendidos", "pv_estado_item")
+
+    rp = resumen_proveedor(pos)
+    b1, b2 = st.columns(2)
+    with b1:
+        with st.container(key="card_p_rank_inc"):
+            st.markdown('<div class="ct">Proveedores con más POs sin atender completas · Top 10</div>',
+                        unsafe_allow_html=True)
+            d = rp[rp["Incompletas"] > 0].sort_values("Incompletas", ascending=False).head(10)
+            fig = go.Figure()
+            for nombre, col_d, color in [("Atendidas parciales", "Parciales", AMBAR),
+                                         ("Pendientes de atención", "Pendientes", RED)]:
+                fig.add_trace(go.Bar(
+                    y=d["Proveedor"], x=d[col_d], name=nombre, orientation="h", marker_color=color,
+                    customdata=np.stack([d["POs"], d["% atendidas"] * 100], axis=-1),
+                    hovertemplate="%{y}<br>" + nombre + ": %{x}<br>POs evaluadas: %{customdata[0]}"
+                                  "<br>% atendidas: %{customdata[1]:.1f}%<extra></extra>",
+                ))
+            base_layout(fig, h=380, legend=True)
+            fig.update_layout(barmode="stack", legend=dict(orientation="h", y=-0.12),
+                              margin=dict(l=8, r=20, t=8, b=40))
+            fig.update_yaxes(autorange="reversed", title=None, tickfont=dict(size=11))
+            fig.update_xaxes(showgrid=True, gridcolor="#EEF1F4", title="N° de POs")
+            grafico(fig, "pv_rank_inc")
+    with b2:
+        with st.container(key="card_p_rank_monto"):
+            st.markdown('<div class="ct">Mayor monto pendiente por proveedor · Top 10</div>', unsafe_allow_html=True)
+            d = rp[rp["Monto pendiente"] > 0].sort_values("Monto pendiente", ascending=False).head(10)
+            fig = go.Figure(go.Bar(
+                x=d["Monto pendiente"], y=d["Proveedor"], orientation="h", marker_color=RED,
+                text=[fmt_monto(v) for v in d["Monto pendiente"]], textposition="outside", cliponaxis=False,
+                customdata=np.stack([d["% cantidad"] * 100, d["% valorizado"] * 100, d["POs"]], axis=-1),
+                hovertemplate="%{y}<br>Pendiente: " + MONEDA + " %{x:,.0f}<br>Cumpl. cantidad: %{customdata[0]:.1f}%"
+                              "<br>Cumpl. valorizado: %{customdata[1]:.1f}%<br>POs: %{customdata[2]}<extra></extra>",
+            ))
+            base_layout(fig, h=380)
+            fig.update_layout(margin=dict(l=8, r=80, t=8, b=8))
+            fig.update_yaxes(autorange="reversed", title=None, tickfont=dict(size=11))
+            fig.update_xaxes(showgrid=True, gridcolor="#EEF1F4", showticklabels=False)
+            grafico(fig, "pv_rank_monto")
+
+    pos_ctx = resumir_pos(it_ctx)
+    tm = resumen_proveedor(pos_ctx, "Mes").sort_values("Mes")
+    etq = [mes_label(pd.Timestamp(m)) for m in tm["Mes"]]
+    est_mes = (pos_ctx.groupby(["Mes", "Estado PO"], observed=False).size().unstack(fill_value=0)
+               .reindex(columns=ESTADOS_PO, fill_value=0).sort_index())
+    etq_mes = [mes_label(pd.Timestamp(m)) for m in est_mes.index]
+
+    c1, c2 = st.columns(2)
+    with c1:
+        with st.container(key="card_p_trend"):
+            st.markdown('<div class="ct">Tendencia mensual (por mes de PO Delivery Date)</div>', unsafe_allow_html=True)
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(x=etq, y=tm["% atendidas"] * 100, name="POs atendidas",
+                                     mode="lines+markers", line=dict(color=GREEN, width=3), marker=dict(size=8)))
+            fig.add_trace(go.Scatter(x=etq, y=tm["% cantidad"] * 100, name="Cumplimiento por cantidad",
+                                     mode="lines+markers", line=dict(color=NAVY, width=3), marker=dict(size=8)))
+            fig.add_trace(go.Scatter(x=etq, y=tm["% pendientes"] * 100, name="POs pendientes de atención",
+                                     mode="lines+markers", line=dict(color=RED, width=3), marker=dict(size=8)))
+            fig.add_hline(y=META_PROVEEDORES, line_dash="dot", line_color=MUTED,
+                          annotation_text=f"Meta {META_PROVEEDORES}%", annotation_position="bottom right")
+            base_layout(fig, h=360, legend=True)
+            fig.update_yaxes(ticksuffix="%", gridcolor="#EEF1F4", rangemode="tozero")
+            fig.update_layout(legend=dict(orientation="h", y=-0.2))
+            grafico(fig, "pv_trend")
+    with c2:
+        with st.container(key="card_p_estados_mes"):
+            st.markdown('<div class="ct">POs por estado y mes</div>', unsafe_allow_html=True)
+            fig = go.Figure()
+            for e in ESTADOS_PO:
+                fig.add_trace(go.Bar(x=etq_mes, y=est_mes[e], name=e, marker_color=COL_ESTADO_PO[e]))
+            base_layout(fig, h=360, legend=True)
+            fig.update_layout(barmode="stack", legend=dict(orientation="h", y=-0.2))
+            fig.update_yaxes(title="N° de POs", gridcolor="#EEF1F4")
+            grafico(fig, "pv_estados_mes")
+
+    with st.container(key="card_p_tabla"):
+        st.markdown('<div class="ct">Cumplimiento por proveedor</div>', unsafe_allow_html=True)
+        tp = rp.sort_values(["Monto pendiente", "POs"], ascending=False).copy()
+        for c in ["% atendidas", "% cantidad", "% valorizado"]:
+            tp[c] = tp[c] * 100
+        tp = tp[["Proveedor", "POs", "Atendidas", "Parciales", "Pendientes", "% atendidas", "% cantidad",
+                 "% valorizado", "Monto PO", "Monto pendiente", "Días vencida prom."]]
+        tp = tp.rename(columns={"Parciales": "Atendidas parciales", "Pendientes": "Pendientes de atención"})
+        st.dataframe(
+            tp, hide_index=True,
+            column_config={
+                "% atendidas": st.column_config.ProgressColumn("% POs atendidas", min_value=0, max_value=100, format="%.1f%%"),
+                "% cantidad": st.column_config.ProgressColumn("% cantidad", min_value=0, max_value=100, format="%.1f%%"),
+                "% valorizado": st.column_config.ProgressColumn("% valorizado", min_value=0, max_value=100, format="%.1f%%"),
+                "Monto PO": st.column_config.NumberColumn(f"Monto PO ({MONEDA})", format="%.0f"),
+                "Monto pendiente": st.column_config.NumberColumn(f"Monto pendiente ({MONEDA})", format="%.0f"),
+                "Días vencida prom.": st.column_config.NumberColumn("Días vencida prom.", format="%.1f"),
+            },
+        )
+        buf = io.BytesIO()
+        with pd.ExcelWriter(buf, engine="openpyxl") as w:
+            tp.to_excel(w, index=False, sheet_name="Por proveedor")
+        st.download_button("⬇️ Descargar tabla (Excel)", buf.getvalue(), "cumplimiento_por_proveedor.xlsx",
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="p_dl_prov")
+
+    with st.container(key="card_p_detalle"):
+        st.markdown('<div class="ct">Detalle de POs</div>', unsafe_allow_html=True)
+        sel_estado = st.multiselect(
+            "Estado de la PO", ESTADOS_PO, default=ESTADOS_PO[1:], key="p_estado",
+            help="Por defecto se muestran las POs que no se atendieron completas.",
+        )
+        det = pos[pos["Estado PO"].astype(str).isin(sel_estado)].sort_values(
+            ["Días vencida", "Monto pendiente"], ascending=False)
+        tpo = det[["PO", "Proveedor", "Fecha PO", "Almacén", "Ítems", "Ítems atendidos", "Ítems parciales",
+                   "Ítems pendientes", "Estado PO", "Tipo de parcialidad", "% cantidad", "Monto PO",
+                   "Monto pendiente", "Días vencida"]].copy()
+        tpo["Estado PO"] = tpo["Estado PO"].astype(str)
+        tpo["% cantidad"] = tpo["% cantidad"] * 100
+        tpo["Fecha PO"] = tpo["Fecha PO"].dt.date
+        st.caption(f"{len(tpo):,} POs con los estados seleccionados")
+        st.dataframe(
+            tpo, hide_index=True,
+            column_config={
+                "% cantidad": st.column_config.ProgressColumn("% cantidad", min_value=0, max_value=100, format="%.1f%%"),
+                "Monto PO": st.column_config.NumberColumn(f"Monto PO ({MONEDA})", format="%.0f"),
+                "Monto pendiente": st.column_config.NumberColumn(f"Monto pendiente ({MONEDA})", format="%.0f"),
+                "Días vencida": st.column_config.NumberColumn("Días vencida", format="%.0f"),
+            },
+        )
+        buf2 = io.BytesIO()
+        with pd.ExcelWriter(buf2, engine="openpyxl") as w:
+            tpo.to_excel(w, index=False, sheet_name="POs")
+        st.download_button("⬇️ Descargar POs (Excel)", buf2.getvalue(), "detalle_pos.xlsx",
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="p_dl_pos")
+
+        if not det.empty:
+            opciones_po = det["PO"].head(1000).tolist()
+            info = det.set_index("PO")[["Proveedor", "Estado PO"]]
+            po_sel = st.selectbox(
+                "Ver los ítems de una PO", opciones_po, key=f"p_po_{len(opciones_po)}_{opciones_po[0]}",
+                format_func=lambda x: f"{x} · {info.loc[x, 'Proveedor']} · {info.loc[x, 'Estado PO']}",
+            )
+            its = it_f[it_f["PO"] == po_sel].copy()
+            tit = its[["Ítem", "Unidad", "Cant PO", "Cant RN", "Faltante", "% cumpl", "Estado ítem",
+                       "F primera RN", "F última RN", "Días vencida"]].copy()
+            tit["% cumpl"] = tit["% cumpl"] * 100
+            tit["Estado ítem"] = tit["Estado ítem"].astype(str)
+            tit["F primera RN"] = tit["F primera RN"].dt.date
+            tit["F última RN"] = tit["F última RN"].dt.date
+            st.dataframe(
+                tit.sort_values("Faltante", ascending=False), hide_index=True,
+                column_config={
+                    "% cumpl": st.column_config.ProgressColumn("% cumplimiento", min_value=0, max_value=100,
+                                                               format="%.1f%%"),
+                    "Días vencida": st.column_config.NumberColumn("Días vencida", format="%.0f"),
+                },
+            )
+
+    corte_str_exp_prov = corte.strftime("%d/%m/%Y")
+    with st.expander("¿Cómo se evalúa el cumplimiento de proveedores?"):
+        st.markdown(
+            f"""
+- **Qué se mide:** si cada proveedor atendió, con su **RN** (recepción en almacén), lo que pidió la **PO**.
+- **Se evalúan solo las POs vencidas** (PO Delivery Date menor o igual a la fecha de corte, {corte_str_exp_prov}).
+            """
+        )
+    return locals()
+
+
+with st.sidebar:
+    st.markdown('<p class="menu-marca">📊 Da Vinci</p><p class="menu-sub">Gestión de Abastecimiento</p>'
+                '<p class="menu-t">Reportes</p>', unsafe_allow_html=True)
+    reporte = st.radio("Reportes", REPORTES, key="reporte_sel", label_visibility="collapsed")
+
+if reporte == REPORTES[0]:
+    _resultado = reporte_fill_rate()
+else:
+    _resultado = reporte_proveedores()
