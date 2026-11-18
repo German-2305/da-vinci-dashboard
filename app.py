@@ -484,14 +484,18 @@ def cargar(origen_bytes: bytes | None, ruta: str | None, tope: bool):
     return lineas_, corte_, construir_items_po(crudo)
 
 
-if ARCHIVO.exists():
-    lineas, corte_def, items_po = cargar(None, str(ARCHIVO), TOPE_LINEA)
-else:
-    st.error(f"No se encontró el archivo en la ruta esperada: {ARCHIVO}. Asegúrate de que GitHub Actions haya generado y subido TRAZABILIDAD_BASE.xlsx a la carpeta OUTPUT.")
-    subido = st.file_uploader("Archivo base (.xlsx)", type=["xlsx"])
-    if subido is None:
-        st.stop()
-    lineas, corte_def, items_po = cargar(subido.getvalue(), None, TOPE_LINEA)
+try:
+    if ARCHIVO.exists():
+        lineas, corte_def, items_po = cargar(None, str(ARCHIVO), TOPE_LINEA)
+    else:
+        st.warning(f"No se encontró el archivo en la ruta esperada: {ARCHIVO}. Por favor súbelo manualmente:")
+        subido = st.file_uploader("Archivo base (.xlsx)", type=["xlsx"])
+        if subido is None:
+            st.stop()
+        lineas, corte_def, items_po = cargar(subido.getvalue(), None, TOPE_LINEA)
+except Exception as e:
+    st.error(f"Error al leer el archivo Excel: {e}")
+    st.stop()
 
 corte = pd.Timestamp(corte_def).normalize()
 
@@ -716,4 +720,95 @@ def reporte_fill_rate():
         st.caption(sub)
         c_g, c_s = st.columns([1.15, 1])
         with c_g:
-            gauge(valor)
+            gauge(valor, meta, f"{pref}_g")
+        with c_s:
+            st.markdown(stats(filas), unsafe_allow_html=True)
+        c_d, c_p = st.columns(2)
+        with c_d:
+            st.markdown('<div class="ct">Cumplimiento valorizado</div>', unsafe_allow_html=True)
+            donut(ok, pend, nombre_ok, f"{pref}_d")
+            st.markdown(par(nombre_ok, fmt_monto(ok), nombre_pend, fmt_monto(pend), tip_ok, tip_pend),
+                        unsafe_allow_html=True)
+        with c_p:
+            st.markdown(f'<div class="ct">{pie_titulo}</div>', unsafe_allow_html=True)
+            if pie_df.empty:
+                st.info(pie_vacio)
+            else:
+                pie(pie_df, pie_col, pie_val, f"{pref}_p")
+
+    SUFIJO_TOPE = "; con tope por línea" if TOPE_LINEA else ""
+
+    def tip_cantidad(atendidas, pedidas):
+        return (f"Unidades {atendidas} ÷ unidades {pedidas}, sumando todas las líneas sin distinguir la unidad de medida"
+                f"{SUFIJO_TOPE}")
+
+    @st.dialog("Eficiencia de compras · SO vs RN", width="large")
+    def dlg_compras():
+        pg = top_y_otros(resumen_por(g_p, "Grupo"), "Grupo", "Brecha compras")
+        t_ok = pct_de(K["rn_c"], K["so"], "solicitado (SO)")
+        t_br = pct_de(K["brecha_c"], K["so"], "solicitado (SO)")
+        contenido_eficiencia(
+            "dc", "Fill Rate: SO solicitado vs RN recepcionado en almacén", K["fr"], META_COMPRAS,
+            [("Solicitado (SO)", fmt_monto(K["so"])),
+             ("Recepcionado (≤ SO)", fmt_monto(K["rn_c"]), t_ok),
+             ("Brecha", fmt_monto(K["brecha_c"]), t_br),
+             ("Cumplimiento por cantidad", fmt_pct(K["cq_c"]), tip_cantidad("recepcionadas", "solicitadas")),
+             ("Meta", f"{META_COMPRAS}%")],
+            K["rn_c"], K["brecha_c"], "Recepcionado", "Pendiente",
+            pg, "Grupo", "Brecha compras", "Brecha de compras por grupo", "Sin brecha de compras en el periodo.",
+            t_ok, t_br,
+        )
+
+    @st.dialog("Eficiencia de despacho · RN vs OF", width="large")
+    def dlg_despacho():
+        ps = top_y_otros(resumen_por(g_p, "Sitio"), "Sitio", "Brecha despacho")
+        t_ok = pct_de(K["of_c"], K["rn"], "recepcionado (RN)")
+        t_br = pct_de(K["brecha_d"], K["rn"], "recepcionado (RN)")
+        contenido_eficiencia(
+            "dd", "Eficiencia: RN recepcionado vs OF despachado a sitio", K["ef"], META_DESPACHO,
+            [("Recepcionado (RN)", fmt_monto(K["rn"])),
+             ("Despachado (OF)", fmt_monto(K["of_c"]), t_ok),
+             ("Por despachar", fmt_monto(K["brecha_d"]), t_br),
+             ("Cumplimiento por cantidad", fmt_pct(K["cq_d"]), tip_cantidad("despachadas", "recepcionadas")),
+             ("Meta", f"{META_DESPACHO}%")],
+            K["of_c"], K["brecha_d"], "Despachado", "Por despachar",
+            ps, "Sitio", "Brecha despacho", "Stock por despachar por sitio", "Sin saldo por despachar en el periodo.",
+            t_ok, t_br,
+        )
+
+    @st.dialog("Confirmación en operación · OF vs RNO", width="large")
+    def dlg_confirmacion():
+        pe = top_y_otros(resumen_por(g_p, "Sitio"), "Sitio", "Brecha confirmación")
+        t_ok = pct_de(K["rno_c"], K["of"], "despachado (OF)")
+        t_br = pct_de(K["brecha_e"], K["of"], "despachado (OF)")
+        contenido_eficiencia(
+            "de", "OF despachado por el almacén central vs RNO confirmado por operaciones", K["ce"], META_CONFIRMACION,
+            [("Despachado (OF)", fmt_monto(K["of"])),
+             ("Confirmado (RNO)", fmt_monto(K["rno_c"]), t_ok),
+             ("Sin confirmar", fmt_monto(K["brecha_e"]), t_br),
+             ("Cumplimiento por cantidad", fmt_pct(K["cq_e"]), tip_cantidad("confirmadas", "despachadas")),
+             ("Meta", f"{META_CONFIRMACION}%")],
+            K["rno_c"], K["brecha_e"], "Confirmado", "Sin confirmar",
+            pe, "Sitio", "Brecha confirmación", "Despacho sin confirmar por sitio",
+            "Todo lo despachado está confirmado en el periodo.",
+            t_ok, t_br,
+        )
+
+    def kcol(col, icono, color, titulo, valor, delta, boton=None, ayuda=None):
+        with col:
+            st.markdown(
+                f'<div class="kitem"><div class="kico" style="background:{color}22">{icono}</div>'
+                f'<div class="klab">{titulo}</div></div>', unsafe_allow_html=True)
+            clic = False
+            if boton:
+                clic = st.button(valor, key=f"kbtn_{boton}", help=ayuda)
+            else:
+                st.markdown(f'<div class="kitem"><div class="kval">{valor}</div></div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="kitem kdelta">{delta}</div>', unsafe_allow_html=True)
+        return clic
+
+    with st.container(key="card_kpis"):
+        st.markdown(
+        '<div class="khint">Haz clic en el monto de <b>Recepcionado</b>, <b>Despachado</b> o <b>Confirmado</b> para ver su eficiencia</div>', 
+        unsafe_allow_html=True
+    )
