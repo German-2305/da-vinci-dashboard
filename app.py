@@ -9,6 +9,7 @@ Ejecutar:  streamlit run app.py
 from __future__ import annotations
 
 import io
+from pathlib import Path
 import unicodedata
 from io import BytesIO
 
@@ -20,13 +21,12 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 # =====================================================
-# CONFIG (ENLACE DIRECTO ONEDRIVE / SHAREPOINT)
+# CONFIGURACIÓN DE RUTA (CARPETA OUTPUT LOCAL / GITHUB)
 # =====================================================
-URL_EXCEL = (
-    "https://newrestgroup-my.sharepoint.com/:x:/g/personal/"
-    "almacen_lima5_newrest_eu/IQDMCYC2597RS4_uvH3npDsVAQ-A3cHtvq4xjfflz3oJ5x0"
-    "?e=vCuncN&download=1"
-)
+BASE_DIR = Path(__file__).resolve().parent
+OUTPUT_DIR = BASE_DIR / "OUTPUT"
+ARCHIVO_TRAZABILIDAD = OUTPUT_DIR / "TRAZABILIDAD_BASE.xlsx"
+
 MONEDA = "S/"
 
 # Parámetros fijos (ya no hay barra lateral)
@@ -81,9 +81,20 @@ def es_almacen_como_sitio(serie: pd.Series) -> pd.Series:
     return n.str.contains("NEWREST", na=False) & n.str.contains("ALMACEN", na=False)
 
 
-def leer_excel(origen) -> pd.DataFrame:
-    # Solo se leen las columnas necesarias: acelera mucho la carga (110 columnas en el archivo)
-    return pd.read_excel(origen, engine="openpyxl", usecols=lambda c: str(c).strip() in NECESARIAS)
+def leer_excel() -> pd.DataFrame:
+    """
+    Lee el archivo TRAZABILIDAD_BASE.xlsx directamente desde la carpeta OUTPUT local/proyecto.
+    """
+    if not ARCHIVO_TRAZABILIDAD.exists():
+        st.error(f"No se encontró el archivo en la ruta esperada: {ARCHIVO_TRAZABILIDAD}")
+        st.stop()
+        
+    # Solo se leen las columnas necesarias: acelera mucho la carga
+    return pd.read_excel(
+        ARCHIVO_TRAZABILIDAD, 
+        engine="openpyxl", 
+        usecols=lambda c: str(c).strip() in NECESARIAS
+    )
 
 
 def consolidar(df: pd.DataFrame, tope_linea: bool = True):
@@ -95,86 +106,4 @@ def consolidar(df: pd.DataFrame, tope_linea: bool = True):
     df.columns = [str(c).strip() for c in df.columns]
 
     for c in MONTOS:
-        df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0) if c in df.columns else 0.0
-    for c in CANTIDADES:
-        df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0) if c in df.columns else 0.0
-    for c in FECHAS:
-        if c in df.columns:
-            df[c] = pd.to_datetime(df[c], errors="coerce")
-
-    # Los almacenes NO se analizan como sitios
-    df = df[~es_almacen_como_sitio(df["SO Site"])].copy()
-
-    # Un mismo RNO (RNO Number + RNO Item Id) puede confirmar varios OF de líneas SO distintas, pero la base
-    # deja todo su monto en la primera fila. Se reparte entre las filas del RNO en proporción a su OF.
-    if "RNO Number" in df.columns and "RNO Item Id" in df.columns:
-        clave = [df["RNO Number"], df["RNO Item Id"]]
-        tiene = df["RNO Number"].notna() & df["RNO Item Id"].notna()
-        for col_rno, col_of in [("RNO Total Price", "OF Total Price"), ("RNO Received Quantity", "OF Quantity")]:
-            peso = df[col_of].where(tiene, 0.0)
-            suma_peso = peso.groupby(clave).transform("sum")
-            total_doc = df[col_rno].where(tiene, 0.0).groupby(clave).transform("sum")
-            reparto = total_doc * peso / suma_peso.replace(0, np.nan)
-            df[col_rno] = np.where(tiene & (suma_peso > 0), reparto, df[col_rno])
-            df[col_rno] = np.nan_to_num(df[col_rno].astype(float))
-
-    # Proveedor: el de la OC; si falta, el del pedido
-    if "PO Suppliers" in df.columns and "SO Suppliers" in df.columns:
-        df["Proveedor"] = df["PO Suppliers"].fillna(df["SO Suppliers"])
-    elif "PO Suppliers" in df.columns:
-        df["Proveedor"] = df["PO Suppliers"]
-    else:
-        df["Proveedor"] = df.get("SO Suppliers", "SIN PROVEEDOR")
-    df["Proveedor"] = df["Proveedor"].fillna("SIN PROVEEDOR").astype(str)
-    # Despachos del stock propio: suman en los montos, pero no se analizan como un proveedor más
-    df["Es_stock"] = df["Proveedor"].str.upper().str.contains(STOCK_PROPIO, na=False)
-
-    # Almacén de origen (SOE Site): LIMA / AREQUIPA
-    if "SOE Site" in df.columns:
-        alm = df["SOE Site"].fillna("SIN DATO").astype(str).str.upper()
-    else:
-        alm = pd.Series("SIN DATO", index=df.index)
-    df["Almacén"] = alm.str.replace("NEWREST ALMACEN", "", regex=False).str.strip().replace("", "SIN DATO")
-
-    corte = max(
-        df[c].max() for c in ["SO Creation Date", "RN Delivery Date", "OF Date", "RNO Delivery Date"]
-        if c in df.columns and df[c].notna().any()
-    )
-
-    agg = {
-        "SO Site": "first", "SO Family Name": "first", "SO Group Name": "first", "Proveedor": "first",
-        "Es_stock": "max", "Almacén": "first",
-        "SO Delivery Date": "min",
-        **{c: "sum" for c in MONTOS},
-        **{c: "sum" for c in CANTIDADES},
-    }
-    g = df.groupby(["SO Number", "SO Item Id"], sort=False).agg(agg).reset_index()
-    g = g.rename(columns={
-        "SO Number": "Pedido", "SO Site": "Sitio", "SO Family Name": "Familia",
-        "SO Group Name": "Grupo", "SO Delivery Date": "Entrega",
-        "SO Total Price": "SO", "PO Total Price": "PO", "RN Total Price": "RN",
-        "OF Total Price": "OF", "RNO Total Price": "RNO",
-        "SO Quantity": "SO_q", "RN Received Quantity": "RN_q",
-        "OF Quantity": "OF_q", "RNO Received Quantity": "RNO_q",
-    })
-    for c in ["Sitio", "Familia", "Grupo"]:
-        g[c] = g[c].fillna("SIN DATO").astype(str)
-
-    for c in ["SO", "PO", "RN", "OF", "RNO", "SO_q", "RN_q", "OF_q", "RNO_q"]:
-        g[c] = g[c].clip(lower=0)
-
-    # Cumplimiento valorizado por línea (con tope al 100% para que un exceso no tape un faltante)
-    if tope_linea:
-        g["RN_c"] = np.minimum(g["RN"], g["SO"])
-        g["OF_c"] = np.minimum(g["OF"], g["RN"])
-        g["RNO_c"] = np.minimum(g["RNO"], g["OF"])
-        g["RN_qc"] = np.minimum(g["RN_q"], g["SO_q"])
-        g["OF_qc"] = np.minimum(g["OF_q"], g["RN_q"])
-        g["RNO_qc"] = np.minimum(g["RNO_q"], g["OF_q"])
-    else:
-        g["RN_c"] = g["RN"]
-        g["OF_c"] = g["OF"]
-        g["RNO_c"] = g["RNO"]
-        g["RN_qc"], g["OF_qc"], g["RNO_qc"] = g["RN_q"], g["OF_q"], g["RNO_q"]
-
-    g["Mes"] = g["Entrega"].dt.to_period("M").dt
+        df[c] = pd.to_numeric(df[c], errors="coerce
