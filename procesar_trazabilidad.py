@@ -359,7 +359,12 @@ print("\n¡Proceso completo de descarga, procesamiento e inyección finalizado c
 # ENVÍO AUTOMÁTICO POR CORREO (PUENTE HACIA POWER AUTOMATE)
 # ======================================================
 
+import os
+import smtplib
 import zipfile
+import tempfile
+from pathlib import Path
+from email.message import EmailMessage
 
 def enviar_reportes_por_correo():
     remitente = os.environ.get("MAIL_REMITENTE")
@@ -377,9 +382,11 @@ def enviar_reportes_por_correo():
         OUTPUT_DIR / "Trazabilidad base BI.xlsx"
     ]
 
-    # 1. Crear un archivo ZIP con los reportes que existan
-    zip_path = OUTPUT_DIR / "Reportes_Trazabilidad.zip"
-    print("Comprimiendo reportes en un archivo ZIP para reducir tamaño...")
+    # Guardar el ZIP en la carpeta temporal del sistema para que Git NO lo detecte ni supere el límite de 100 MB
+    temp_dir = tempfile.gettempdir()
+    zip_path = Path(temp_dir) / "Reportes_Trazabilidad.zip"
+    
+    print("Comprimiendo reportes temporalmente en la ruta del sistema...")
     
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
         for archivo in archivos:
@@ -387,8 +394,10 @@ def enviar_reportes_por_correo():
             if path_obj.exists():
                 zipf.write(path_obj, arcname=path_obj.name)
                 print(f"  📦 Agregado al ZIP: {path_obj.name}")
+            else:
+                print(f"  ⚠️ Aviso: No se encontró el archivo {path_obj.name}")
 
-    # 2. Configurar el correo con el ZIP adjunto
+    # Configurar el correo con el ZIP adjunto
     msg = EmailMessage()
     msg['Subject'] = "Reportes Automáticos de Trazabilidad (ZIP)"
     msg['From'] = remitente
@@ -408,4 +417,5 @@ def enviar_reportes_por_correo():
     except Exception as e:
         print(f"❌ Error detallado al enviar el correo: {e}")
 
+# Ejecutar la función
 enviar_reportes_por_correo()
