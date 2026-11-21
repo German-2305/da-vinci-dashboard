@@ -3,7 +3,7 @@ name: Automatizacion Trazabilidad Food-FB
 on:
   workflow_dispatch:
   schedule:
-    - cron: '10 14 * * *'  # 14:10 UTC = 09:10 AM hora de Perú (UTC-5)
+    - cron: '10 06 * * *'  # 06:10 UTC = 09:10 AM hora de Perú (UTC-5)
 
 jobs:
   run-pipeline:
