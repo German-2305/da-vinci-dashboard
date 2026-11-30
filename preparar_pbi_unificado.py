@@ -115,6 +115,31 @@ def descargar_asset_release(
     return destino
 
 
+def obtener_excel_entrada(
+    nombre_archivo: str,
+    owner: str,
+    repo: str,
+    tag: str,
+    tmp_dir: Path,
+    carpetas_locales: Iterable[Path],
+) -> Path:
+    nombre_limpio = nombre_archivo.strip()
+    for carpeta in carpetas_locales:
+        candidato = carpeta / nombre_limpio
+        if candidato.exists() and candidato.is_file() and candidato.stat().st_size > 0:
+            print(f"Usando archivo local: {candidato}")
+            return candidato
+
+    print(f"No encontrado en rutas locales, descargando de Release ({tag}): {nombre_limpio}")
+    return descargar_asset_release(
+        owner=owner,
+        repo=repo,
+        tag=tag,
+        asset_name=nombre_limpio,
+        destino=tmp_dir / nombre_limpio,
+    )
+
+
 def normalizar_texto(serie: pd.Series) -> pd.Series:
     return (
         serie.fillna("")
@@ -524,7 +549,7 @@ def construir_tablas_pbi(
 
 def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Genera CSVs unificados para Power BI desde Releases de GitHub."
+        description="Genera CSVs unificados para Power BI desde archivos locales o Releases de GitHub."
     )
     parser.add_argument("--owner", required=True, help="Propietario/organización en GitHub")
     parser.add_argument("--repo", required=True, help="Nombre del repositorio en GitHub")
@@ -532,12 +557,12 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--archivo-remotos",
         default="TRAZABILIDAD_BASE.xlsx",
-        help="Nombre del asset de Sitios Remotos en el Release",
+        help="Nombre del archivo/asset de Sitios Remotos",
     )
     parser.add_argument(
         "--archivo-bi",
         default="Trazabilidad base BI.xlsx",
-        help="Nombre del asset de B&I en el Release",
+        help="Nombre del archivo/asset de B&I",
     )
     parser.add_argument(
         "--excluir-almacenes",
@@ -558,25 +583,33 @@ def main(argv: Iterable[str] | None = None) -> int:
     salida_dir.mkdir(parents=True, exist_ok=True)
     tmp_dir = salida_dir / "_tmp_descargas"
 
+    carpetas_locales = [
+        Path("OUTPUT"),
+        Path("output"),
+        salida_dir,
+    ]
+
     almacenes_excluidos = {
         x.strip().upper()
         for x in re.split(r"[,;]+", args.excluir_almacenes or "")
         if x.strip()
     }
 
-    ruta_remotos = descargar_asset_release(
+    ruta_remotos = obtener_excel_entrada(
+        nombre_archivo=args.archivo_remotos,
         owner=args.owner,
         repo=args.repo,
         tag=args.tag,
-        asset_name=args.archivo_remotos,
-        destino=tmp_dir / args.archivo_remotos,
+        tmp_dir=tmp_dir,
+        carpetas_locales=carpetas_locales,
     )
-    ruta_bi = descargar_asset_release(
+    ruta_bi = obtener_excel_entrada(
+        nombre_archivo=args.archivo_bi,
         owner=args.owner,
         repo=args.repo,
         tag=args.tag,
-        asset_name=args.archivo_bi,
-        destino=tmp_dir / args.archivo_bi,
+        tmp_dir=tmp_dir,
+        carpetas_locales=carpetas_locales,
     )
 
     df_remotos = preparar_base(
