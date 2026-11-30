@@ -26,7 +26,7 @@ jobs:
       - name: Instalar dependencias
         run: |
           python -m pip install --upgrade pip
-          pip install pandas requests openpyxl
+          pip install pandas requests openpyxl numpy
 
       - name: Ver peso inicial en OUTPUT (si existe)
         run: ls -lh OUTPUT/ || true
@@ -49,5 +49,29 @@ jobs:
             OUTPUT/TRAZABILIDAD_BASE.xlsx
             OUTPUT/Trazabilidad base BI.xlsx
           make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Preparar CSVs unificados para Power BI
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python preparar_pbi_unificado.py \
+            --owner "${{ github.repository_owner }}" \
+            --repo "${{ github.event.repository.name }}" \
+            --tag "latest-reports" \
+            --archivo-remotos "TRAZABILIDAD_BASE.xlsx" \
+            --archivo-bi "Trazabilidad base BI.xlsx" \
+            --salida "PBI_UNIFICADO"
+
+      - name: Publicar CSVs de Power BI en el Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-reports
+          files: |
+            PBI_UNIFICADO/lineas_unificadas.csv
+            PBI_UNIFICADO/items_po_unificados.csv
+            PBI_UNIFICADO/pos_unificadas.csv
+            PBI_UNIFICADO/metadata_corte.csv
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
