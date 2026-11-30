@@ -1,373 +1,613 @@
+#!/usr/bin/env python3
+"""
+Prepara archivos CSV unificados y optimizados para Power BI a partir de:
+1) TRAZABILIDAD_BASE.xlsx (Sitios Remotos: SO, PO, RN, OF, RNO)
+2) Trazabilidad base BI.xlsx (B&I: SO, PO, RN; OF y RNO quedan vacíos/nulos)
+
+Aplica:
+- Exclusión de almacenes configurados (por defecto 'WHC1')
+- Prorrateo proporcional de RNO por OF en Sitios Remotos
+- Topes (*_c y *_qc) por línea y consolidación a nivel de ítem de PO y PO
+- Clasificación de POs e ítems: Atendido, Atendido parcial, Pendiente y Vencidas
+- Generación de tabla de metadatos de corte (incluyendo POs en plazo por origen)
+"""
+
 from __future__ import annotations
 
 import argparse
 import os
-from pathlib import Path
-import unicodedata
+import re
+import sys
+import urllib.parse
 import urllib.request
+from datetime import datetime
+from pathlib import Path
+from typing import Iterable
+
 import numpy as np
 import pandas as pd
 
-MONEDA = "S/"
-TOPE_LINEA = True
-TOL_PO = 0.001
-STOCK_PROPIO = "ALMACEN LIMA"
 
-NECESARIAS = [
-    "SO Number", "SO Item Id", "SO Site", "SOE Site", "SO Family Name", "SO Group Name",
-    "SO Suppliers", "PO Suppliers", "SO Delivery Date", "SO Creation Date",
-    "RN Delivery Date", "OF Date", "RNO Delivery Date", "RNO Number", "RNO Item Id",
-    "SO Total Price", "PO Total Price", "RN Total Price", "OF Total Price", "RNO Total Price",
-    "SO Quantity", "RN Received Quantity", "OF Quantity", "RNO Received Quantity",
-    "PO Number", "PO Item Id", "PO Quantity", "PO Delivery Date", "PO Valid", "RN Number", "RN Is Valid",
-    "PO Family Name", "PO Group Name", "PO Item Name", "PO Packing Unit",
+COLUMNAS_NECESARIAS: list[str] = [
+    "SO",
+    "Entrega",
+    "Pedido",
+    "SO Site",
+    "Material",
+    "Material desc.",
+    "Familia",
+    "Grupo",
+    "Proveedor",
+    "Almacén",
+    "SO Q",
+    "SO V",
+    "PO",
+    "Estado PO",
+    "Fecha PO",
+    "Fecha Entrega PO",
+    "Fecha Modificación PO",
+    "Modificado por",
+    "RN",
+    "RN Q",
+    "RN V",
+    "OF",
+    "OF Q",
+    "OF V",
+    "RNO",
+    "RNO Q",
+    "RNO V",
 ]
-MONTOS = ["SO Total Price", "PO Total Price", "RN Total Price", "OF Total Price", "RNO Total Price"]
-CANTIDADES = ["SO Quantity", "RN Received Quantity", "OF Quantity", "RNO Received Quantity"]
-FECHAS = ["SO Delivery Date", "SO Creation Date", "RN Delivery Date", "OF Date", "RNO Delivery Date"]
+
+COLUMNAS_BI_PERMITIDAS: set[str] = {
+    "SO",
+    "Entrega",
+    "Pedido",
+    "SO Site",
+    "Material",
+    "Material desc.",
+    "Familia",
+    "Grupo",
+    "Proveedor",
+    "Almacén",
+    "SO Q",
+    "SO V",
+    "PO",
+    "Estado PO",
+    "Fecha PO",
+    "Fecha Entrega PO",
+    "Fecha Modificación PO",
+    "Modificado por",
+    "RN",
+    "RN Q",
+    "RN V",
+}
 
 
-def _norm(x) -> str:
-    return unicodedata.normalize("NFKD", str(x)).encode("ascii", "ignore").decode().upper()
-
-
-def es_almacen_como_sitio(serie: pd.Series) -> pd.Series:
-    mapa = {v: _norm(v) for v in serie.dropna().unique()}
-    n = serie.map(mapa).fillna("")
-    return n.str.contains("NEWREST", na=False) & n.str.contains("ALMACEN", na=False)
-
-
-def _es_falso(serie: pd.Series) -> pd.Series:
-    return serie.astype(str).str.strip().str.upper().isin(["FALSE", "0", "0.0"])
-
-
-def descargar_asset_release(owner: str, repo: str, tag: str, asset_name: str, destino: Path) -> Path:
+def descargar_asset_release(
+    owner: str,
+    repo: str,
+    tag: str,
+    asset_name: str,
+    destino: Path,
+) -> Path:
     destino.parent.mkdir(parents=True, exist_ok=True)
-    url = f"https://github.com/{owner}/{repo}/releases/download/{tag}/{asset_name}"
-    headers = {"User-Agent": "DaVinci-PBI-Unificado/1.0"}
-    token = os.getenv("GITHUB_TOKEN", "")
+    owner_q = urllib.parse.quote(owner.strip(), safe="")
+    repo_q = urllib.parse.quote(repo.strip(), safe="")
+    tag_q = urllib.parse.quote(tag.strip(), safe="")
+    asset_q = urllib.parse.quote(asset_name.strip(), safe="")
+    url = f"https://github.com/{owner_q}/{repo_q}/releases/download/{tag_q}/{asset_q}"
+
+    headers = {
+        "User-Agent": "DaVinci-PBI-Unificado/1.0",
+        "Accept": "application/octet-stream",
+    }
+    token = os.getenv("GITHUB_TOKEN", "").strip()
     if token:
         headers["Authorization"] = f"Bearer {token}"
+
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=180) as resp:
         contenido = resp.read()
-    tmp = destino.with_suffix(".tmp")
+
+    tmp = destino.with_suffix(destino.suffix + ".tmp")
     tmp.write_bytes(contenido)
     tmp.replace(destino)
     return destino
 
 
-def _preparar_base(df: pd.DataFrame, es_bi: bool = False) -> pd.DataFrame:
-    d = df.copy()
-    d.columns = [str(c).strip() for c in d.columns]
-
-    cols_num = MONTOS + CANTIDADES
-    for c in cols_num:
-        if c in d.columns:
-            if es_bi and c in ["OF Total Price", "RNO Total Price", "OF Quantity", "RNO Received Quantity"]:
-                d[c] = np.nan
-            else:
-                d[c] = pd.to_numeric(d[c], errors="coerce").fillna(0.0)
-        else:
-            d[c] = np.nan if es_bi else 0.0
-
-    for c in FECHAS:
-        if c in d.columns:
-            if es_bi and c in ["OF Date", "RNO Delivery Date"]:
-                d[c] = pd.NaT
-            else:
-                d[c] = pd.to_datetime(d[c], errors="coerce")
-        else:
-            d[c] = pd.NaT
-
-    if "SO Site" in d.columns:
-        d = d[~es_almacen_como_sitio(d["SO Site"])].copy()
-    else:
-        d["SO Site"] = "SIN DATO"
-
-    if not es_bi and "RNO Number" in d.columns and "RNO Item Id" in d.columns:
-        clave = [d["RNO Number"], d["RNO Item Id"]]
-        tiene = d["RNO Number"].notna() & d["RNO Item Id"].notna()
-        for col_rno, col_of in [("RNO Total Price", "OF Total Price"), ("RNO Received Quantity", "OF Quantity")]:
-            peso = d[col_of].where(tiene, 0.0)
-            suma_peso = peso.groupby(clave).transform("sum")
-            total_doc = d[col_rno].where(tiene, 0.0).groupby(clave).transform("sum")
-            reparto = total_doc * peso / suma_peso.replace(0, np.nan)
-            d[col_rno] = np.where(tiene & (suma_peso > 0), reparto, d[col_rno])
-            d[col_rno] = np.nan_to_num(d[col_rno].astype(float))
-
-    if "PO Suppliers" in d.columns and "SO Suppliers" in d.columns:
-        d["Proveedor"] = d["PO Suppliers"].fillna(d["SO Suppliers"])
-    elif "PO Suppliers" in d.columns:
-        d["Proveedor"] = d["PO Suppliers"]
-    else:
-        d["Proveedor"] = d.get("SO Suppliers", "SIN PROVEEDOR")
-    d["Proveedor"] = d["Proveedor"].fillna("SIN PROVEEDOR").astype(str)
-    d["Es_stock"] = d["Proveedor"].str.upper().str.contains(STOCK_PROPIO, na=False)
-
-    if "SOE Site" in d.columns:
-        alm = d["SOE Site"].fillna("SIN DATO").astype(str).str.upper()
-    else:
-        alm = pd.Series("SIN DATO", index=d.index)
-    d["Almacén"] = alm.str.replace("NEWREST ALMACEN", "", regex=False).str.strip().replace("", "SIN DATO")
-    return d
-
-
-def consolidar_lineas_origen(df: pd.DataFrame, origen: str, es_bi: bool = False, tope_linea: bool = True) -> pd.DataFrame:
-    d = _preparar_base(df, es_bi=es_bi)
-
-    def _agg_num(col: str):
-        if es_bi and col in ["OF Total Price", "RNO Total Price", "OF Quantity", "RNO Received Quantity"]:
-            return (col, lambda s: np.nan if s.isna().all() else s.sum())
-        return (col, "sum")
-
-    agg = {
-        "SO Site": "first",
-        "SO Family Name": "first",
-        "SO Group Name": "first",
-        "Proveedor": "first",
-        "Es_stock": "max",
-        "Almacén": "first",
-        "SO Delivery Date": "min",
-    }
-    for c in MONTOS + CANTIDADES:
-        nombre_agg, func_agg = _agg_num(c)
-        agg[nombre_agg] = func_agg
-
-    g = d.groupby(["SO Number", "SO Item Id"], sort=False).agg(**agg).reset_index() if False else (
-        d.groupby(["SO Number", "SO Item Id"], sort=False).agg(agg).reset_index()
+def normalizar_texto(serie: pd.Series) -> pd.Series:
+    return (
+        serie.fillna("")
+        .astype(str)
+        .str.strip()
+        .replace({"nan": "", "None": "", "NaT": ""})
     )
-    g = g.rename(columns={
-        "SO Number": "Pedido",
-        "SO Site": "Sitio",
-        "SO Family Name": "Familia",
-        "SO Group Name": "Grupo",
-        "SO Delivery Date": "Entrega",
-        "SO Total Price": "SO",
-        "PO Total Price": "PO",
-        "RN Total Price": "RN",
-        "OF Total Price": "OF",
-        "RNO Total Price": "RNO",
-        "SO Quantity": "SO_q",
-        "RN Received Quantity": "RN_q",
-        "OF Quantity": "OF_q",
-        "RNO Received Quantity": "RNO_q",
-    })
 
-    for c in ["Sitio", "Familia", "Grupo"]:
-        g[c] = g[c].fillna("SIN DATO").astype(str)
 
-    for c in ["SO", "PO", "RN", "SO_q", "RN_q"]:
-        g[c] = pd.to_numeric(g[c], errors="coerce").fillna(0.0).clip(lower=0)
+def a_numero(serie: pd.Series, default: float | None = 0.0) -> pd.Series:
+    s = pd.to_numeric(serie, errors="coerce")
+    if default is None:
+        return s
+    return s.fillna(default)
+
+
+def a_fecha(serie: pd.Series) -> pd.Series:
+    return pd.to_datetime(serie, errors="coerce")
+
+
+def detectar_fecha_corte(df_remotos: pd.DataFrame, df_bi: pd.DataFrame) -> datetime:
+    fechas: list[pd.Timestamp] = []
+    for df in (df_remotos, df_bi):
+        for col in ("Fecha Modificación PO", "Fecha PO", "Entrega"):
+            if col in df.columns:
+                f = a_fecha(df[col]).dropna()
+                if not f.empty:
+                    fechas.append(f.max())
+    if fechas:
+        max_f = max(fechas)
+        if pd.notna(max_f):
+            return pd.Timestamp(max_f).to_pydatetime()
+    return datetime.now()
+
+
+def preparar_base(
+    ruta_xlsx: Path,
+    origen: str,
+    almacenes_excluidos: set[str],
+    es_bi: bool,
+) -> pd.DataFrame:
+    df = pd.read_excel(ruta_xlsx, engine="openpyxl")
+    df.columns = [str(c).strip() for c in df.columns]
+
+    for col in COLUMNAS_NECESARIAS:
+        if col not in df.columns:
+            df[col] = np.nan
 
     if es_bi:
-        for c in ["OF", "RNO", "OF_q", "RNO_q"]:
-            g[c] = np.nan
+        for col in COLUMNAS_NECESARIAS:
+            if col not in COLUMNAS_BI_PERMITIDAS:
+                df[col] = np.nan
+
+    df = df[COLUMNAS_NECESARIAS].copy()
+
+    # Limpieza de textos clave
+    for col_txt in (
+        "SO",
+        "Pedido",
+        "SO Site",
+        "Material",
+        "Material desc.",
+        "Familia",
+        "Grupo",
+        "Proveedor",
+        "Almacén",
+        "PO",
+        "Estado PO",
+        "Modificado por",
+        "RN",
+        "OF",
+        "RNO",
+    ):
+        df[col_txt] = normalizar_texto(df[col_txt])
+
+    # Exclusión de almacenes configurados
+    if almacenes_excluidos and "Almacén" in df.columns:
+        alm_upper = df["Almacén"].str.upper()
+        df = df[~alm_upper.isin(almacenes_excluidos)].copy()
+
+    # Fechas
+    for col_fec in ("Entrega", "Fecha PO", "Fecha Entrega PO", "Fecha Modificación PO"):
+        df[col_fec] = a_fecha(df[col_fec])
+
+    # Cantidades y montos base
+    df["SO_q"] = a_numero(df["SO Q"], 0.0)
+    df["SO"] = a_numero(df["SO V"], 0.0)
+
+    df["RN_q"] = a_numero(df["RN Q"], 0.0)
+    df["RN"] = a_numero(df["RN V"], 0.0)
+
+    if es_bi:
+        df["OF_q"] = np.nan
+        df["OF"] = np.nan
+        df["RNO_q"] = np.nan
+        df["RNO"] = np.nan
     else:
-        for c in ["OF", "RNO", "OF_q", "RNO_q"]:
-            g[c] = pd.to_numeric(g[c], errors="coerce").fillna(0.0).clip(lower=0)
+        df["OF_q"] = a_numero(df["OF Q"], 0.0)
+        df["OF"] = a_numero(df["OF V"], 0.0)
+        df["RNO_q"] = a_numero(df["RNO Q"], 0.0)
+        df["RNO"] = a_numero(df["RNO V"], 0.0)
 
-    if tope_linea:
-        g["RN_c"] = np.minimum(g["RN"], g["SO"])
-        g["RN_qc"] = np.minimum(g["RN_q"], g["SO_q"])
-        if es_bi:
-            g["OF_c"] = np.nan
-            g["RNO_c"] = np.nan
-            g["OF_qc"] = np.nan
-            g["RNO_qc"] = np.nan
-        else:
-            g["OF_c"] = np.minimum(g["OF"], g["RN"])
-            g["RNO_c"] = np.minimum(g["RNO"], g["OF"])
-            g["OF_qc"] = np.minimum(g["OF_q"], g["RN_q"])
-            g["RNO_qc"] = np.minimum(g["RNO_q"], g["OF_q"])
+        # Prorrateo proporcional de RNO por OF dentro de cada PO + Material (cuando OF > 0)
+        tiene_rno = (df["RNO"] != 0) | (df["RNO_q"] != 0)
+        if tiene_rno.any():
+            grp_cols = ["PO", "Material"]
+            of_sum_v = df.groupby(grp_cols, dropna=False)["OF"].transform("sum")
+            of_sum_q = df.groupby(grp_cols, dropna=False)["OF_q"].transform("sum")
+
+            rno_total_v = df.groupby(grp_cols, dropna=False)["RNO"].transform("sum")
+            rno_total_q = df.groupby(grp_cols, dropna=False)["RNO_q"].transform("sum")
+
+            # Si hay OF > 0 en el grupo, prorratea proporcionalmente al OF de la fila
+            cond_v = (of_sum_v > 0) & (df["OF"] > 0)
+            df["RNO"] = np.where(
+                cond_v,
+                rno_total_v * (df["OF"] / of_sum_v.replace(0, np.nan)),
+                df["RNO"],
+            )
+
+            cond_q = (of_sum_q > 0) & (df["OF_q"] > 0)
+            df["RNO_q"] = np.where(
+                cond_q,
+                rno_total_q * (df["OF_q"] / of_sum_q.replace(0, np.nan)),
+                df["RNO_q"],
+            )
+
+            # Evita duplicar RNO si no hubo OF > 0: deja el total en la primera fila del grupo
+            sin_of_v = (of_sum_v <= 0) & (rno_total_v != 0)
+            if sin_of_v.any():
+                es_primera = ~df.duplicated(subset=grp_cols, keep="first")
+                df["RNO"] = np.where(
+                    sin_of_v,
+                    np.where(es_primera, rno_total_v, 0.0),
+                    df["RNO"],
+                )
+
+            sin_of_q = (of_sum_q <= 0) & (rno_total_q != 0)
+            if sin_of_q.any():
+                es_primera_q = ~df.duplicated(subset=grp_cols, keep="first")
+                df["RNO_q"] = np.where(
+                    sin_of_q,
+                    np.where(es_primera_q, rno_total_q, 0.0),
+                    df["RNO_q"],
+                )
+
+    # Topes por línea (*_c y *_qc)
+    so_pos = np.maximum(df["SO"], 0.0)
+    so_q_pos = np.maximum(df["SO_q"], 0.0)
+
+    df["RN_c"] = np.minimum(np.maximum(df["RN"], 0.0), so_pos)
+    df["RN_qc"] = np.minimum(np.maximum(df["RN_q"], 0.0), so_q_pos)
+
+    if es_bi:
+        df["OF_c"] = np.nan
+        df["OF_qc"] = np.nan
+        df["RNO_c"] = np.nan
+        df["RNO_qc"] = np.nan
     else:
-        g["RN_c"], g["RN_qc"] = g["RN"], g["RN_q"]
-        if es_bi:
-            g["OF_c"] = np.nan
-            g["RNO_c"] = np.nan
-            g["OF_qc"] = np.nan
-            g["RNO_qc"] = np.nan
-        else:
-            g["OF_c"], g["RNO_c"] = g["OF"], g["RNO"]
-            g["OF_qc"], g["RNO_qc"] = g["OF_q"], g["RNO_q"]
+        rn_c_pos = np.maximum(df["RN_c"], 0.0)
+        rn_qc_pos = np.maximum(df["RN_qc"], 0.0)
 
-    g["Mes"] = g["Entrega"].dt.to_period("M").dt.to_timestamp()
-    g["Origen"] = origen
-    return g
+        df["OF_c"] = np.minimum(np.maximum(df["OF"], 0.0), rn_c_pos)
+        df["OF_qc"] = np.minimum(np.maximum(df["OF_q"], 0.0), rn_qc_pos)
+
+        of_c_pos = np.maximum(df["OF_c"], 0.0)
+        of_qc_pos = np.maximum(df["OF_qc"], 0.0)
+
+        df["RNO_c"] = np.minimum(np.maximum(df["RNO"], 0.0), of_c_pos)
+        df["RNO_qc"] = np.minimum(np.maximum(df["RNO_q"], 0.0), of_qc_pos)
+
+    # Columna Mes a partir de Entrega (o Fecha PO si Entrega está vacía)
+    fecha_ref = df["Entrega"].fillna(df["Fecha PO"])
+    df["Mes"] = fecha_ref.dt.to_period("M").dt.to_timestamp()
+    df["Origen"] = origen
+
+    return df
 
 
-def procesar_pos_origen(df: pd.DataFrame, origen: str, corte: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame, int]:
-    d = df.copy()
-    d.columns = [str(c).strip() for c in d.columns]
-    for c in ["PO Quantity", "PO Total Price", "RN Received Quantity", "RN Total Price"]:
-        d[c] = pd.to_numeric(d[c], errors="coerce").fillna(0) if c in d.columns else 0.0
-    for c in ["PO Delivery Date", "RN Delivery Date"]:
-        d[c] = pd.to_datetime(d[c], errors="coerce").dt.normalize() if c in d.columns else pd.NaT
-
-    prov = d["PO Suppliers"].fillna("SIN PROVEEDOR").astype(str)
-    d["Proveedor"] = prov
-    valida = ~_es_falso(d["PO Valid"]) if "PO Valid" in d.columns else True
-    d = d[~prov.str.upper().str.contains(STOCK_PROPIO, na=False) & valida]
-    d = d[d["PO Number"].notna() & d["PO Item Id"].notna()].copy()
-
-    if "RN Is Valid" in d.columns:
-        inval = _es_falso(d["RN Is Valid"]) & d["RN Number"].notna()
-        d.loc[inval, ["RN Received Quantity", "RN Total Price"]] = 0.0
-
-    d["_f_rn"] = d["RN Delivery Date"].where(d["RN Received Quantity"] > 0)
-
-    if "SOE Site" in d.columns:
-        alm = d["SOE Site"].fillna("SIN DATO").astype(str).str.upper()
-    else:
-        alm = pd.Series("SIN DATO", index=d.index)
-    d["Almacén"] = alm.str.replace("NEWREST ALMACEN", "", regex=False).str.strip().replace("", "SIN DATO")
-    for c, n in [("PO Family Name", "Familia"), ("PO Group Name", "Grupo"), ("PO Item Name", "Ítem"),
-                 ("PO Packing Unit", "Unidad")]:
-        d[n] = d[c].fillna("SIN DATO").astype(str) if c in d.columns else "SIN DATO"
-
-    it = d.groupby(["PO Number", "PO Item Id"], sort=False).agg(
-        Proveedor=("Proveedor", "first"),
-        **{
-            "Fecha PO": ("PO Delivery Date", "min"),
-            "Familia": ("Familia", "first"),
-            "Grupo": ("Grupo", "first"),
-            "Ítem": ("Ítem", "first"),
-            "Unidad": ("Unidad", "first"),
-            "Almacén": ("Almacén", "first"),
-            "Cant PO": ("PO Quantity", "sum"),
-            "Monto PO": ("PO Total Price", "sum"),
-            "Cant RN": ("RN Received Quantity", "sum"),
-            "Monto RN": ("RN Total Price", "sum"),
-            "F primera RN": ("_f_rn", "min"),
-            "F última RN": ("_f_rn", "max"),
-        },
-    ).reset_index().rename(columns={"PO Number": "PO", "PO Item Id": "Item Id"})
-    it["Mes"] = it["Fecha PO"].dt.to_period("M").dt.to_timestamp()
-
-    en_plazo = int(it.loc[it["Fecha PO"] > corte, "PO"].nunique())
-    it = it[it["Fecha PO"] <= corte].copy()
-
-    completo = it["Cant RN"] >= it["Cant PO"] * (1 - TOL_PO)
-    parcial = (it["Cant RN"] > 0) & ~completo
-    it["Estado ítem"] = np.select([completo, parcial], ["Atendido", "Atendido parcial"],
-                                  default="Pendiente de atención")
-    it["Cant atendida"] = np.minimum(it["Cant RN"], it["Cant PO"])
-    it["Faltante"] = it["Cant PO"] - it["Cant atendida"]
-    frac = (it["Cant atendida"] / it["Cant PO"].replace(0, np.nan)).fillna(1.0)
-    it["% cumpl"] = frac
-    it["Monto atendido"] = it["Monto PO"] * frac
-    it["Monto pendiente"] = it["Monto PO"] - it["Monto atendido"]
-    it["Días vencida"] = np.where(completo, np.nan, (corte - it["Fecha PO"]).dt.days).astype(float)
-    it["Origen"] = origen
-
-    e = it["Estado ítem"].astype(str)
-    t = it.assign(
-        _a=(e == "Atendido").astype(int),
-        _p=(e == "Atendido parcial").astype(int),
-        _s=(e == "Pendiente de atención").astype(int),
+def clasificar_estado(solicitado: pd.Series, atendido: pd.Series) -> pd.Series:
+    sol = pd.to_numeric(solicitado, errors="coerce").fillna(0.0)
+    ate = pd.to_numeric(atendido, errors="coerce").fillna(0.0)
+    condiciones = [
+        ate <= 1e-6,
+        ate + 1e-6 < sol,
+    ]
+    opciones = [
+        "Pendiente",
+        "Atendido parcial",
+    ]
+    return pd.Series(
+        np.select(condiciones, opciones, default="Atendido"),
+        index=solicitado.index,
     )
-    pos = t.groupby("PO", sort=False).agg(
-        Proveedor=("Proveedor", "first"),
-        **{
-            "Fecha PO": ("Fecha PO", "first"),
-            "Almacén": ("Almacén", "first"),
-            "Mes": ("Mes", "first"),
-            "Ítems": ("Item Id", "size"),
-            "Ítems atendidos": ("_a", "sum"),
-            "Ítems parciales": ("_p", "sum"),
-            "Ítems pendientes": ("_s", "sum"),
-            "Cant PO": ("Cant PO", "sum"),
-            "Cant atendida": ("Cant atendida", "sum"),
-            "Monto PO": ("Monto PO", "sum"),
-            "Monto atendido": ("Monto atendido", "sum"),
-            "Monto pendiente": ("Monto pendiente", "sum"),
-            "Días vencida": ("Días vencida", "max"),
-        },
-    ).reset_index()
 
-    p, s = pos["Ítems parciales"], pos["Ítems pendientes"]
-    estado = np.select(
-        [(p + s) == 0, s == pos["Ítems"]],
-        ["Atendida", "Pendiente de atención"],
-        default="Atendida parcial",
-    )
-    pos["Estado PO"] = estado
-    pos["Tipo de parcialidad"] = np.select(
+
+def construir_tablas_pbi(
+    df_lineas: pd.DataFrame,
+    fecha_corte: datetime,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    # 1. Líneas unificadas
+    cols_lineas = [
+        "Origen",
+        "Mes",
+        "Entrega",
+        "SO",
+        "Pedido",
+        "SO Site",
+        "Material",
+        "Material desc.",
+        "Familia",
+        "Grupo",
+        "Proveedor",
+        "Almacén",
+        "PO",
+        "Estado PO",
+        "Fecha PO",
+        "Fecha Entrega PO",
+        "Fecha Modificación PO",
+        "Modificado por",
+        "RN",
+        "OF",
+        "RNO",
+        "SO_q",
+        "RN_q",
+        "OF_q",
+        "RNO_q",
+        "RN_c",
+        "OF_c",
+        "RNO_c",
+        "RN_qc",
+        "OF_qc",
+        "RNO_qc",
+    ]
+    lineas_out = df_lineas[cols_lineas].copy()
+
+    # 2. Ítems de PO unificados (Origen + PO + Material)
+    con_po = df_lineas[df_lineas["PO"] != ""].copy()
+    if con_po.empty:
+        items_out = pd.DataFrame(
+            columns=[
+                "Origen",
+                "PO",
+                "Material",
+                "Material desc.",
+                "Familia",
+                "Grupo",
+                "Proveedor",
+                "Almacén",
+                "SO Site",
+                "Fecha PO",
+                "Fecha Entrega PO",
+                "Estado PO",
+                "Monto PO",
+                "Monto atendido",
+                "Monto pendiente",
+                "Estado item",
+            ]
+        )
+    else:
+        items_out = (
+            con_po.groupby(["Origen", "PO", "Material"], as_index=False, dropna=False)
+            .agg(
+                {
+                    "Material desc.": "first",
+                    "Familia": "first",
+                    "Grupo": "first",
+                    "Proveedor": "first",
+                    "Almacén": "first",
+                    "SO Site": "first",
+                    "Fecha PO": "min",
+                    "Fecha Entrega PO": "max",
+                    "Estado PO": "first",
+                    "SO": "sum",
+                    "RN_c": "sum",
+                }
+            )
+            .rename(columns={"SO": "Monto PO", "RN_c": "Monto atendido"})
+        )
+        items_out["Monto pendiente"] = np.maximum(
+            items_out["Monto PO"] - items_out["Monto atendido"], 0.0
+        )
+        items_out["Estado item"] = clasificar_estado(
+            items_out["Monto PO"], items_out["Monto atendido"]
+        )
+
+    # 3. POs unificadas (Origen + PO)
+    if con_po.empty:
+        pos_out = pd.DataFrame(
+            columns=[
+                "Origen",
+                "PO",
+                "Proveedor",
+                "Almacén",
+                "SO Site",
+                "Fecha PO",
+                "Fecha Entrega PO",
+                "Estado PO",
+                "Monto PO",
+                "Monto atendido",
+                "Monto pendiente",
+                "Estado PO calc",
+                "Tipo de parcialidad",
+                "Días vencida",
+                "Vencida",
+            ]
+        )
+    else:
+        pos_out = (
+            con_po.groupby(["Origen", "PO"], as_index=False, dropna=False)
+            .agg(
+                {
+                    "Proveedor": "first",
+                    "Almacén": "first",
+                    "SO Site": "first",
+                    "Fecha PO": "min",
+                    "Fecha Entrega PO": "max",
+                    "Estado PO": "first",
+                    "SO": "sum",
+                    "RN_c": "sum",
+                }
+            )
+            .rename(columns={"SO": "Monto PO", "RN_c": "Monto atendido"})
+        )
+        pos_out["Monto pendiente"] = np.maximum(
+            pos_out["Monto PO"] - pos_out["Monto atendido"], 0.0
+        )
+        pos_out["Estado PO calc"] = clasificar_estado(
+            pos_out["Monto PO"], pos_out["Monto atendido"]
+        )
+
+        # Tipo de parcialidad a nivel de PO (usando ítems de esa PO si existen)
+        if not items_out.empty:
+            resumen_items = (
+                items_out.groupby(["Origen", "PO"], as_index=False)["Estado item"]
+                .agg(
+                    total_items="count",
+                    n_atendidos=lambda s: int((s == "Atendido").sum()),
+                    n_parciales=lambda s: int((s == "Atendido parcial").sum()),
+                    n_pendientes=lambda s: int((s == "Pendiente").sum()),
+                )
+            )
+            pos_out = pos_out.merge(resumen_items, on=["Origen", "PO"], how="left")
+            pos_out["total_items"] = pos_out["total_items"].fillna(0).astype(int)
+            pos_out["n_atendidos"] = pos_out["n_atendidos"].fillna(0).astype(int)
+            pos_out["n_parciales"] = pos_out["n_parciales"].fillna(0).astype(int)
+            pos_out["n_pendientes"] = pos_out["n_pendientes"].fillna(0).astype(int)
+
+            cond_parcial = [
+                pos_out["Estado PO calc"] == "Atendido",
+                pos_out["Estado PO calc"] == "Pendiente",
+                (pos_out["n_atendidos"] > 0) & (pos_out["n_pendientes"] > 0),
+                pos_out["n_parciales"] > 0,
+            ]
+            op_parcial = [
+                "Completa",
+                "Sin atención",
+                "Parcial mixta (atendidos + pendientes)",
+                "Parcial por ítem",
+            ]
+            pos_out["Tipo de parcialidad"] = np.select(
+                cond_parcial, op_parcial, default="Parcial"
+            )
+            pos_out.drop(
+                columns=["total_items", "n_atendidos", "n_parciales", "n_pendientes"],
+                inplace=True,
+            )
+        else:
+            pos_out["Tipo de parcialidad"] = np.where(
+                pos_out["Estado PO calc"] == "Atendido",
+                "Completa",
+                np.where(pos_out["Estado PO calc"] == "Pendiente", "Sin atención", "Parcial"),
+            )
+
+        corte_ts = pd.Timestamp(fecha_corte)
+        dias = (corte_ts - pos_out["Fecha Entrega PO"]).dt.days
+        pos_out["Días vencida"] = np.where(
+            (pos_out["Monto pendiente"] > 1e-6) & (dias.notna()) & (dias > 0),
+            dias,
+            0,
+        ).astype(int)
+        pos_out["Vencida"] = pos_out["Días vencida"] > 0
+
+    # 4. Metadata de corte
+    def contar_en_plazo(origen_val: str) -> int:
+        sub = pos_out[pos_out["Origen"] == origen_val]
+        if sub.empty:
+            return 0
+        return int((~sub["Vencida"]).sum())
+
+    meta_out = pd.DataFrame(
         [
-            (estado == "Atendida parcial") & (s > 0) & (p == 0),
-            (estado == "Atendida parcial") & (s == 0) & (p > 0),
-            (estado == "Atendida parcial"),
-        ],
-        ["Faltan ítems", "Cantidades incompletas", "Faltan ítems y cantidades incompletas"],
-        default="—",
+            {
+                "fecha_corte": fecha_corte.strftime("%Y-%m-%d %H:%M:%S"),
+                "generado_en_utc": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+                "total_lineas": int(len(lineas_out)),
+                "total_items_po": int(len(items_out)),
+                "total_pos": int(len(pos_out)),
+                "pos_en_plazo_remotos": contar_en_plazo("Sitios Remotos"),
+                "pos_en_plazo_bi": contar_en_plazo("B&I"),
+            }
+        ]
     )
-    pos["% cantidad"] = np.where(pos["Cant PO"] > 0, pos["Cant atendida"] / pos["Cant PO"], np.nan)
-    pos["Origen"] = origen
-    return it, pos, en_plazo
+
+    return lineas_out, items_out, pos_out, meta_out
 
 
-def obtener_corte(dfs: list[pd.DataFrame]) -> pd.Timestamp:
-    fechas_max = []
-    for d in dfs:
-        for c in ["SO Creation Date", "RN Delivery Date", "OF Date", "RNO Delivery Date"]:
-            if c in d.columns:
-                s = pd.to_datetime(d[c], errors="coerce")
-                if s.notna().any():
-                    fechas_max.append(s.max())
-    return pd.Timestamp(max(fechas_max)).normalize()
+def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Genera CSVs unificados para Power BI desde Releases de GitHub."
+    )
+    parser.add_argument("--owner", required=True, help="Propietario/organización en GitHub")
+    parser.add_argument("--repo", required=True, help="Nombre del repositorio en GitHub")
+    parser.add_argument("--tag", required=True, help="Tag del Release (ej. latest-reports)")
+    parser.add_argument(
+        "--archivo-remotos",
+        default="TRAZABILIDAD_BASE.xlsx",
+        help="Nombre del asset de Sitios Remotos en el Release",
+    )
+    parser.add_argument(
+        "--archivo-bi",
+        default="Trazabilidad base BI.xlsx",
+        help="Nombre del asset de B&I en el Release",
+    )
+    parser.add_argument(
+        "--excluir-almacenes",
+        default="WHC1",
+        help="Almacenes a excluir separados por coma (ej. WHC1,WHC2)",
+    )
+    parser.add_argument(
+        "--salida",
+        default="PBI_UNIFICADO",
+        help="Carpeta de salida para los CSV generados",
+    )
+    return parser.parse_args(list(argv) if argv is not None else None)
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Prepara CSVs unificados (Sitios Remotos y B&I) para Power BI.")
-    parser.add_argument("--owner", required=True)
-    parser.add_argument("--repo", required=True)
-    parser.add_argument("--tag", required=True)
-    parser.add_argument("--archivo-remotos", default="TRAZABILIDAD_BASE.xlsx")
-    parser.add_argument("--archivo-bi", default="Trazabilidad base BI.xlsx")
-    parser.add_argument("--cache-dir", default=Path("CACHE_RELEASE"), type=Path)
-    parser.add_argument("--salida", default=Path("PBI_UNIFICADO"), type=Path)
-    args = parser.parse_args()
+def main(argv: Iterable[str] | None = None) -> int:
+    args = parse_args(argv)
+    salida_dir = Path(args.salida)
+    salida_dir.mkdir(parents=True, exist_ok=True)
+    tmp_dir = salida_dir / "_tmp_descargas"
 
-    args.salida.mkdir(parents=True, exist_ok=True)
+    almacenes_excluidos = {
+        x.strip().upper()
+        for x in re.split(r"[,;]+", args.excluir_almacenes or "")
+        if x.strip()
+    }
 
     ruta_remotos = descargar_asset_release(
-        args.owner, args.repo, args.tag, args.archivo_remotos, args.cache_dir / args.archivo_remotos
+        owner=args.owner,
+        repo=args.repo,
+        tag=args.tag,
+        asset_name=args.archivo_remotos,
+        destino=tmp_dir / args.archivo_remotos,
     )
     ruta_bi = descargar_asset_release(
-        args.owner, args.repo, args.tag, args.archivo_bi, args.cache_dir / args.archivo_bi
+        owner=args.owner,
+        repo=args.repo,
+        tag=args.tag,
+        asset_name=args.archivo_bi,
+        destino=tmp_dir / args.archivo_bi,
     )
 
-    crudo_remotos = pd.read_excel(ruta_remotos, usecols=lambda c: str(c).strip() in NECESARIAS)
-    crudo_bi = pd.read_excel(ruta_bi, usecols=lambda c: str(c).strip() in NECESARIAS)
-
-    corte = obtener_corte([crudo_remotos, crudo_bi])
-
-    lineas_remotos = consolidar_lineas_origen(crudo_remotos, origen="Sitios Remotos", es_bi=False, tope_linea=TOPE_LINEA)
-    lineas_bi = consolidar_lineas_origen(crudo_bi, origen="B&I", es_bi=True, tope_linea=TOPE_LINEA)
-    lineas_unificadas = pd.concat([lineas_remotos, lineas_bi], ignore_index=True)
-    lineas_unificadas["Es_vencida_corte"] = (lineas_unificadas["Entrega"].dt.normalize() <= corte).astype(int)
-
-    it_rem, pos_rem, plazo_rem = procesar_pos_origen(crudo_remotos, "Sitios Remotos", corte)
-    it_bi, pos_bi, plazo_bi = procesar_pos_origen(crudo_bi, "B&I", corte)
-
-    items_unificados = pd.concat([it_rem, it_bi], ignore_index=True)
-    pos_unificadas = pd.concat([pos_rem, pos_bi], ignore_index=True)
-
-    lineas_unificadas.to_csv(args.salida / "lineas_unificadas.csv", index=False, encoding="utf-8-sig")
-    items_unificados.to_csv(args.salida / "items_po_unificados.csv", index=False, encoding="utf-8-sig")
-    pos_unificadas.to_csv(args.salida / "pos_unificadas.csv", index=False, encoding="utf-8-sig")
-    pd.DataFrame([{
-        "fecha_corte": corte.strftime("%Y-%m-%d"),
-        "pos_en_plazo_remotos": plazo_rem,
-        "pos_en_plazo_bi": plazo_bi,
-        "moneda": MONEDA,
-    }]).to_csv(args.salida / "metadata_corte.csv", index=False, encoding="utf-8-sig")
-
-    print(
-        f"Listo. Corte: {corte.strftime('%d/%m/%Y')} | "
-        f"Líneas totales: {len(lineas_unificadas):,} | POs totales: {len(pos_unificadas):,}"
+    df_remotos = preparar_base(
+        ruta_xlsx=ruta_remotos,
+        origen="Sitios Remotos",
+        almacenes_excluidos=almacenes_excluidos,
+        es_bi=False,
     )
+    df_bi = preparar_base(
+        ruta_xlsx=ruta_bi,
+        origen="B&I",
+        almacenes_excluidos=almacenes_excluidos,
+        es_bi=True,
+    )
+
+    fecha_corte = detectar_fecha_corte(df_remotos, df_bi)
+    df_unificado = pd.concat([df_remotos, df_bi], ignore_index=True)
+
+    lineas_out, items_out, pos_out, meta_out = construir_tablas_pbi(
+        df_lineas=df_unificado,
+        fecha_corte=fecha_corte,
+    )
+
+    lineas_out.to_csv(salida_dir / "lineas_unificadas.csv", index=False, encoding="utf-8-sig")
+    items_out.to_csv(salida_dir / "items_po_unificados.csv", index=False, encoding="utf-8-sig")
+    pos_out.to_csv(salida_dir / "pos_unificadas.csv", index=False, encoding="utf-8-sig")
+    meta_out.to_csv(salida_dir / "metadata_corte.csv", index=False, encoding="utf-8-sig")
+
+    print(f"Listo. CSVs guardados en: {salida_dir.resolve()}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
