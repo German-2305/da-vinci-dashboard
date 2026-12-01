@@ -5,6 +5,7 @@ Prepara archivos CSV unificados y optimizados para Power BI a partir de:
 2) Trazabilidad base BI.xlsx (B&I: SO, PO, RN; OF y RNO quedan vacíos/nulos)
 
 Aplica:
+- Mapeo de columnas reales sin IGV (Total Price)
 - Exclusión de almacenes configurados (por defecto 'WHC1')
 - Prorrateo proporcional de RNO por OF en Sitios Remotos
 - Topes (*_c y *_qc) por línea y consolidación a nivel de ítem de PO y PO
@@ -82,6 +83,43 @@ COLUMNAS_BI_PERMITIDAS: set[str] = {
     "RN V",
 }
 
+MAPEO_COLUMNAS: dict[str, list[str]] = {
+    "SO": ["SO Number", "SO"],
+    "Entrega": ["SO Delivery Date", "Entrega"],
+    "Pedido": ["SOE Number", "SO Number", "Pedido"],
+    "SO Site": ["SO Site"],
+    "Material": ["SO Item Id", "PO Item Id", "RN Item Id", "OF Item Id", "RNO Item Id", "Material"],
+    "Material desc.": [
+        "SO Item Name",
+        "PO Item Name",
+        "RN Item Name",
+        "OF Item Name",
+        "RNO Item Name",
+        "Material desc.",
+    ],
+    "Familia": ["SO Family Name", "PO Family Name", "RN Family Name", "OF Family Name", "RNO Family Name", "Familia"],
+    "Grupo": ["SO Group Name", "PO Group Name", "RN Group Name", "OF Group Name", "RNO Group Name", "Grupo"],
+    "Proveedor": ["PO Suppliers", "SO Suppliers", "SOE Suppliers", "Proveedor"],
+    "Almacén": ["SO Location", "SOE Location", "OF Site To", "Almacén"],
+    "SO Q": ["SO Quantity", "SO Q"],
+    "SO V": ["SO Total Price", "SO V"],
+    "PO": ["PO Number", "PO"],
+    "Estado PO": ["PO Valid", "Estado PO"],
+    "Fecha PO": ["PO Creation Date", "Fecha PO"],
+    "Fecha Entrega PO": ["PO Delivery Date", "Fecha Entrega PO"],
+    "Fecha Modificación PO": ["PO Validation Date", "Fecha Modificación PO"],
+    "Modificado por": ["Modificado por"],
+    "RN": ["RN Number", "RN"],
+    "RN Q": ["RN Received Quantity", "RN Q"],
+    "RN V": ["RN Total Price", "RN V"],
+    "OF": ["OF Number", "OF"],
+    "OF Q": ["OF Quantity", "OF Q"],
+    "OF V": ["OF Total Price", "OF V"],
+    "RNO": ["RNO Number", "RNO"],
+    "RNO Q": ["RNO Received Quantity", "RNO Q"],
+    "RNO V": ["RNO Total Price", "RNO V"],
+}
+
 
 def descargar_asset_release(
     owner: str,
@@ -145,7 +183,7 @@ def normalizar_texto(serie: pd.Series) -> pd.Series:
         serie.fillna("")
         .astype(str)
         .str.strip()
-        .replace({"nan": "", "None": "", "NaT": ""})
+        .replace({"nan": "", "None": "", "NaT": "", "nat": ""})
     )
 
 
@@ -191,27 +229,30 @@ def detectar_fecha_corte(df_remotos: pd.DataFrame, df_bi: pd.DataFrame) -> datet
     return datetime.now()
 
 
+def tomar_columna(df: pd.DataFrame, candidatos: list[str], default=np.nan) -> pd.Series:
+    for col in candidatos:
+        if col in df.columns:
+            return df[col]
+    return pd.Series([default] * len(df), index=df.index)
+
+
 def preparar_base(
     ruta_xlsx: Path,
     origen: str,
     almacenes_excluidos: set[str],
     es_bi: bool,
 ) -> pd.DataFrame:
-    df = pd.read_excel(ruta_xlsx, engine="openpyxl")
-    df.columns = [str(c).strip() for c in df.columns]
+    df_raw = pd.read_excel(ruta_xlsx, engine="openpyxl")
+    df_raw.columns = [str(c).strip() for c in df_raw.columns]
 
+    df = pd.DataFrame(index=df_raw.index)
     for col in COLUMNAS_NECESARIAS:
-        if col not in df.columns:
+        if es_bi and col not in COLUMNAS_BI_PERMITIDAS:
             df[col] = np.nan
+        else:
+            df[col] = tomar_columna(df_raw, MAPEO_COLUMNAS.get(col, [col]), default=np.nan)
 
-    if es_bi:
-        for col in COLUMNAS_NECESARIAS:
-            if col not in COLUMNAS_BI_PERMITIDAS:
-                df[col] = np.nan
-
-    df = df[COLUMNAS_NECESARIAS].copy()
-
-    # Diagnóstico rápido de columnas y montos originales
+    # Diagnóstico rápido de montos originales mapeados
     print(f"[{origen}] Filas leídas: {len(df)}")
     print(
         f"[{origen}] SO V > 0: {(a_numero(df['SO V']) > 0).sum()} | "
@@ -260,6 +301,8 @@ def preparar_base(
     df["RN"] = a_numero(df["RN V"], 0.0)
 
     if es_bi:
+        df["OF"] = ""
+        df["RNO"] = ""
         df["OF_q"] = np.nan
         df["OF"] = np.nan
         df["RNO_q"] = np.nan
@@ -280,7 +323,6 @@ def preparar_base(
             rno_total_v = df.groupby(grp_cols, dropna=False)["RNO"].transform("sum")
             rno_total_q = df.groupby(grp_cols, dropna=False)["RNO_q"].transform("sum")
 
-            # Si hay OF > 0 en el grupo, prorratea proporcionalmente al OF de la fila
             cond_v = (of_sum_v > 0) & (df["OF"] > 0)
             df["RNO"] = np.where(
                 cond_v,
@@ -295,7 +337,6 @@ def preparar_base(
                 df["RNO_q"],
             )
 
-            # Evita duplicar RNO si no hubo OF > 0: deja el total en la primera fila del grupo
             sin_of_v = (of_sum_v <= 0) & (rno_total_v != 0)
             if sin_of_v.any():
                 es_primera = ~df.duplicated(subset=grp_cols, keep="first")
@@ -368,7 +409,6 @@ def construir_tablas_pbi(
     df_lineas: pd.DataFrame,
     fecha_corte: datetime,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    # 1. Líneas unificadas
     cols_lineas = [
         "Origen",
         "Mes",
@@ -404,7 +444,6 @@ def construir_tablas_pbi(
     ]
     lineas_out = df_lineas[cols_lineas].copy()
 
-    # 2. Ítems de PO unificados (Origen + PO + Material)
     con_po = df_lineas[df_lineas["PO"] != ""].copy()
     if con_po.empty:
         items_out = pd.DataFrame(
@@ -454,7 +493,6 @@ def construir_tablas_pbi(
             items_out["Monto PO"], items_out["Monto atendido"]
         )
 
-    # 3. POs unificadas (Origen + PO)
     if con_po.empty:
         pos_out = pd.DataFrame(
             columns=[
@@ -499,7 +537,6 @@ def construir_tablas_pbi(
             pos_out["Monto PO"], pos_out["Monto atendido"]
         )
 
-        # Tipo de parcialidad a nivel de PO (usando ítems de esa PO si existen)
         if not items_out.empty:
             resumen_items = (
                 items_out.groupby(["Origen", "PO"], as_index=False)["Estado item"]
@@ -551,7 +588,6 @@ def construir_tablas_pbi(
         ).astype(int)
         pos_out["Vencida"] = pos_out["Días vencida"] > 0
 
-    # 4. Metadata de corte
     def contar_en_plazo(origen_val: str) -> int:
         sub = pos_out[pos_out["Origen"] == origen_val]
         if sub.empty:
