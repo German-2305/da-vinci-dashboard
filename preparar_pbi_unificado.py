@@ -150,15 +150,30 @@ def normalizar_texto(serie: pd.Series) -> pd.Series:
 
 
 def a_numero(serie: pd.Series, default: float | None = 0.0) -> pd.Series:
-    s = pd.to_numeric(serie, errors="coerce")
+    if pd.api.types.is_numeric_dtype(serie):
+        s = serie.astype(float)
+    else:
+        limpia = (
+            serie.fillna("")
+            .astype(str)
+            .str.strip()
+            .str.replace(r"[^\d,.\-]", "", regex=True)
+        )
+        tiene_coma = limpia.str.contains(",", regex=False) & ~limpia.str.contains(".", regex=False)
+        normalizada = np.where(
+            tiene_coma,
+            limpia.str.replace(",", ".", regex=False),
+            limpia.str.replace(",", "", regex=False),
+        )
+        s = pd.to_numeric(normalizada, errors="coerce")
+
     if default is None:
         return s
-    return s.fillna(default)
+    return s.fillna(default).astype(float)
 
 
 def a_fecha(serie: pd.Series) -> pd.Series:
     return pd.to_datetime(serie, errors="coerce")
-
 
 def detectar_fecha_corte(df_remotos: pd.DataFrame, df_bi: pd.DataFrame) -> datetime:
     fechas: list[pd.Timestamp] = []
