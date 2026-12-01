@@ -175,6 +175,7 @@ def a_numero(serie: pd.Series, default: float | None = 0.0) -> pd.Series:
 def a_fecha(serie: pd.Series) -> pd.Series:
     return pd.to_datetime(serie, errors="coerce")
 
+
 def detectar_fecha_corte(df_remotos: pd.DataFrame, df_bi: pd.DataFrame) -> datetime:
     fechas: list[pd.Timestamp] = []
     for df in (df_remotos, df_bi):
@@ -209,6 +210,18 @@ def preparar_base(
                 df[col] = np.nan
 
     df = df[COLUMNAS_NECESARIAS].copy()
+
+    # Diagnóstico rápido de columnas y montos originales
+    print(f"[{origen}] Filas leídas: {len(df)}")
+    print(
+        f"[{origen}] SO V > 0: {(a_numero(df['SO V']) > 0).sum()} | "
+        f"RN V > 0: {(a_numero(df['RN V']) > 0).sum()}"
+    )
+    if not es_bi:
+        print(
+            f"[{origen}] OF V > 0: {(a_numero(df['OF V']) > 0).sum()} | "
+            f"RNO V > 0: {(a_numero(df['RNO V']) > 0).sum()}"
+        )
 
     # Limpieza de textos clave
     for col_txt in (
