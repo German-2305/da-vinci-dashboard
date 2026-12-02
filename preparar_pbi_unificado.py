@@ -2,17 +2,17 @@
 """
 Prepara archivos CSV unificados y optimizados para Power BI a partir de:
 1) TRAZABILIDAD_BASE.xlsx (Sitios Remotos: SO, PO, RN, OF, RNO)
-2) Trazabilidad base BI.xlsx (B&I: SO, PO, RN; OF y RNO quedan vacíos/nulos)
+2) Trazabilidad base BI.xlsx (B&I: SO, PO, RN; SOE, OF y RNO quedan vacíos/nulos)
 
 Aplica:
-- Mapeo de columnas reales sin IGV (Total Price)
-- Fechas de creación (SO, SOE, PO, RN, OF, RNO), entrega (SO, PO) y validación (OF, RNO)
+- Mapeo de columnas reales sin IGV (Total Price) + 42 cabeceras requeridas
+- Fechas de creación (SO, SOE, PO, RN, OF, RNO), entrega (SO, PO) y validación (SO, SOE, OF, RNO)
 - Cálculo de Lead Times base en días:
-  * SO -> SOE
-  * SO -> PO
-  * PO -> RN
-  * RN -> OF (solo Sitios Remotos)
-  * OF -> RNO (solo Sitios Remotos)
+  - SO -> SOE (solo Sitios Remotos)
+  - SO -> PO
+  - PO -> RN
+  - RN -> OF (solo Sitios Remotos)
+  - OF -> RNO (solo Sitios Remotos)
 - Exclusión de almacenes configurados (por defecto 'WHC1')
 - Prorrateo proporcional de RNO por OF en Sitios Remotos
 - Topes (*_c y *_qc) por línea y consolidación a nivel de ítem de PO y PO
@@ -36,11 +36,66 @@ import numpy as np
 import pandas as pd
 
 
+CABECERAS_42_OBJETIVO: list[str] = [
+    "SO Site",
+    "SO Number",
+    "SO Creation Date",
+    "SO Delivery Date",
+    "SO Validation Date",
+    "SO Item Id",
+    "SO Family Name",
+    "SO Group Name",
+    "SO Sub Group Name",
+    "SO Item Name",
+    "SO Quantity",
+    "SO Total Price",
+    "SOE Site",
+    "SOE Number",
+    "SOE Creation Date",
+    "SOE Validation Date",
+    "SOE Quantity",
+    "SOE Total Price",
+    "PO Number",
+    "PO Creation Date",
+    "PO Delivery Date",
+    "PO Validation Date",
+    "PO Suppliers",
+    "PO Packing Unit",
+    "PO Quantity",
+    "PO Total Price",
+    "RN Number",
+    "RN Delivery Order Number",
+    "RN Creation Date",
+    "RN Validation Date",
+    "RN Received Quantity",
+    "RN Total Price",
+    "OF Number",
+    "OF Creation Date",
+    "OF Validation Date",
+    "OF Quantity",
+    "OF Total Price",
+    "RNO Number",
+    "RNO Creation Date",
+    "RNO Validation Date",
+    "RNO Received Quantity",
+    "RNO Total Price",
+]
+
 COLUMNAS_NECESARIAS: list[str] = [
     "SO",
     "Entrega",
     "Pedido",
     "SO Site",
+    "SO Number",
+    "SO Validation Date",
+    "SO Sub Group Name",
+    "SOE Site",
+    "SOE Validation Date",
+    "SOE Quantity",
+    "SOE Total Price",
+    "PO Packing Unit",
+    "RN Delivery Order Number",
+    "RNO Validation Date",
     "Material",
     "Material desc.",
     "Familia",
@@ -80,6 +135,11 @@ COLUMNAS_BI_PERMITIDAS: set[str] = {
     "Entrega",
     "Pedido",
     "SO Site",
+    "SO Number",
+    "SO Validation Date",
+    "SO Sub Group Name",
+    "PO Packing Unit",
+    "RN Delivery Order Number",
     "Material",
     "Material desc.",
     "Familia",
@@ -98,7 +158,6 @@ COLUMNAS_BI_PERMITIDAS: set[str] = {
     "RN Q",
     "RN V",
     "Fecha Creacion SO",
-    "Fecha Creacion SOE",
     "Fecha Creacion PO",
     "Fecha Creacion RN",
     "Fecha Entrega SO",
@@ -109,6 +168,16 @@ MAPEO_COLUMNAS: dict[str, list[str]] = {
     "Entrega": ["SO Delivery Date", "Entrega"],
     "Pedido": ["SOE Number", "SO Number", "Pedido"],
     "SO Site": ["SO Site"],
+    "SO Number": ["SO Number", "SO"],
+    "SO Validation Date": ["SO Validation Date"],
+    "SO Sub Group Name": ["SO Sub Group Name", "PO Sub Group Name", "RN Sub Group Name", "OF Sub Group Name", "RNO Sub Group Name"],
+    "SOE Site": ["SOE Site"],
+    "SOE Validation Date": ["SOE Validation Date"],
+    "SOE Quantity": ["SOE Quantity"],
+    "SOE Total Price": ["SOE Total Price"],
+    "PO Packing Unit": ["PO Packing Unit"],
+    "RN Delivery Order Number": ["RN Delivery Order Number"],
+    "RNO Validation Date": ["RNO Validation Date"],
     "Material": ["SO Item Id", "PO Item Id", "RN Item Id", "OF Item Id", "RNO Item Id", "Material"],
     "Material desc.": [
         "SO Item Name",
@@ -152,6 +221,9 @@ MAPEO_COLUMNAS: dict[str, list[str]] = {
 
 COLUMNAS_FECHAS: tuple[str, ...] = (
     "Entrega",
+    "SO Validation Date",
+    "SOE Validation Date",
+    "RNO Validation Date",
     "Fecha PO",
     "Fecha Entrega PO",
     "Fecha Modificación PO",
@@ -315,6 +387,11 @@ def preparar_base(
 
     for col_txt in (
         "SO",
+        "SO Number",
+        "SO Sub Group Name",
+        "SOE Site",
+        "PO Packing Unit",
+        "RN Delivery Order Number",
         "Pedido",
         "SO Site",
         "Material",
@@ -339,10 +416,6 @@ def preparar_base(
     for col_fec in COLUMNAS_FECHAS:
         df[col_fec] = a_fecha(df[col_fec])
 
-    # Cálculos base de Lead Time (en días, usando fechas de creación)
-    df["Lead_Time_SO_SOE_dias"] = calcular_lead_time_dias(
-        df["Fecha Creacion SO"], df["Fecha Creacion SOE"]
-    )
     df["Lead_Time_SO_PO_dias"] = calcular_lead_time_dias(
         df["Fecha Creacion SO"], df["Fecha Creacion PO"]
     )
@@ -357,13 +430,21 @@ def preparar_base(
     df["RN"] = a_numero(df["RN V"], 0.0)
 
     if es_bi:
+        df["SOE Quantity"] = np.nan
+        df["SOE Total Price"] = np.nan
         df["OF_q"] = np.nan
         df["OF"] = np.nan
         df["RNO_q"] = np.nan
         df["RNO"] = np.nan
+        df["Lead_Time_SO_SOE_dias"] = np.nan
         df["Lead_Time_RN_OF_dias"] = np.nan
         df["Lead_Time_OF_RNO_dias"] = np.nan
     else:
+        df["SOE Quantity"] = a_numero(df["SOE Quantity"], 0.0)
+        df["SOE Total Price"] = a_numero(df["SOE Total Price"], 0.0)
+        df["Lead_Time_SO_SOE_dias"] = calcular_lead_time_dias(
+            df["Fecha Creacion SO"], df["Fecha Creacion SOE"]
+        )
         df["OF_q"] = a_numero(df["OF Q"], 0.0)
         df["OF"] = a_numero(df["OF V"], 0.0)
         df["RNO_q"] = a_numero(df["RNO Q"], 0.0)
@@ -481,20 +562,26 @@ def construir_tablas_pbi(
         "Fecha Creacion RN",
         "Fecha Creacion OF",
         "Fecha Creacion RNO",
+        "SO Validation Date",
+        "SOE Validation Date",
         "Fecha Validacion OF",
         "Fecha Validacion RNO",
+        "RNO Validation Date",
         "Lead_Time_SO_SOE_dias",
         "Lead_Time_SO_PO_dias",
         "Lead_Time_PO_RN_dias",
         "Lead_Time_RN_OF_dias",
         "Lead_Time_OF_RNO_dias",
         "SO",
+        "SO Number",
         "Pedido",
         "SO Site",
+        "SOE Site",
         "Material",
         "Material desc.",
         "Familia",
         "Grupo",
+        "SO Sub Group Name",
         "Proveedor",
         "Almacén",
         "PO",
@@ -502,10 +589,14 @@ def construir_tablas_pbi(
         "Fecha PO",
         "Fecha Modificación PO",
         "Modificado por",
+        "PO Packing Unit",
         "RN",
+        "RN Delivery Order Number",
         "OF",
         "RNO",
         "SO_q",
+        "SOE Quantity",
+        "SOE Total Price",
         "RN_q",
         "OF_q",
         "RNO_q",
