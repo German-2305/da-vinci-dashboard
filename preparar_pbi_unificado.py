@@ -6,6 +6,13 @@ Prepara archivos CSV unificados y optimizados para Power BI a partir de:
 
 Aplica:
 - Mapeo de columnas reales sin IGV (Total Price)
+- Fechas de creación (SO, SOE, PO, RN, OF, RNO), entrega (SO, PO) y validación (OF, RNO)
+- Cálculo de Lead Times base en días:
+  * SO -> SOE
+  * SO -> PO
+  * PO -> RN
+  * RN -> OF (solo Sitios Remotos)
+  * OF -> RNO (solo Sitios Remotos)
 - Exclusión de almacenes configurados (por defecto 'WHC1')
 - Prorrateo proporcional de RNO por OF en Sitios Remotos
 - Topes (*_c y *_qc) por línea y consolidación a nivel de ítem de PO y PO
@@ -57,6 +64,15 @@ COLUMNAS_NECESARIAS: list[str] = [
     "RNO",
     "RNO Q",
     "RNO V",
+    "Fecha Creacion SO",
+    "Fecha Creacion SOE",
+    "Fecha Creacion PO",
+    "Fecha Creacion RN",
+    "Fecha Creacion OF",
+    "Fecha Creacion RNO",
+    "Fecha Entrega SO",
+    "Fecha Validacion OF",
+    "Fecha Validacion RNO",
 ]
 
 COLUMNAS_BI_PERMITIDAS: set[str] = {
@@ -81,6 +97,11 @@ COLUMNAS_BI_PERMITIDAS: set[str] = {
     "RN",
     "RN Q",
     "RN V",
+    "Fecha Creacion SO",
+    "Fecha Creacion SOE",
+    "Fecha Creacion PO",
+    "Fecha Creacion RN",
+    "Fecha Entrega SO",
 }
 
 MAPEO_COLUMNAS: dict[str, list[str]] = {
@@ -118,7 +139,32 @@ MAPEO_COLUMNAS: dict[str, list[str]] = {
     "RNO": ["RNO Number", "RNO"],
     "RNO Q": ["RNO Received Quantity", "RNO Q"],
     "RNO V": ["RNO Total Price", "RNO V"],
+    "Fecha Creacion SO": ["SO Creation Date", "Fecha Creacion SO"],
+    "Fecha Creacion SOE": ["SOE Creation Date", "Fecha Creacion SOE"],
+    "Fecha Creacion PO": ["PO Creation Date", "Fecha Creacion PO"],
+    "Fecha Creacion RN": ["RN Creation Date", "Fecha Creacion RN"],
+    "Fecha Creacion OF": ["OF Creation Date", "Fecha Creacion OF"],
+    "Fecha Creacion RNO": ["RNO Creation Date", "Fecha Creacion RNO"],
+    "Fecha Entrega SO": ["SO Delivery Date", "Fecha Entrega SO"],
+    "Fecha Validacion OF": ["OF Validation Date", "Fecha Validacion OF"],
+    "Fecha Validacion RNO": ["RNO Validation Date", "Fecha Validacion RNO"],
 }
+
+COLUMNAS_FECHAS: tuple[str, ...] = (
+    "Entrega",
+    "Fecha PO",
+    "Fecha Entrega PO",
+    "Fecha Modificación PO",
+    "Fecha Creacion SO",
+    "Fecha Creacion SOE",
+    "Fecha Creacion PO",
+    "Fecha Creacion RN",
+    "Fecha Creacion OF",
+    "Fecha Creacion RNO",
+    "Fecha Entrega SO",
+    "Fecha Validacion OF",
+    "Fecha Validacion RNO",
+)
 
 
 def descargar_asset_release(
@@ -214,6 +260,10 @@ def a_fecha(serie: pd.Series) -> pd.Series:
     return pd.to_datetime(serie, errors="coerce")
 
 
+def calcular_lead_time_dias(inicio: pd.Series, fin: pd.Series) -> pd.Series:
+    return (fin - inicio).dt.total_seconds() / 86400.0
+
+
 def detectar_fecha_corte(df_remotos: pd.DataFrame, df_bi: pd.DataFrame) -> datetime:
     fechas: list[pd.Timestamp] = []
     for df in (df_remotos, df_bi):
@@ -252,7 +302,6 @@ def preparar_base(
         else:
             df[col] = tomar_columna(df_raw, MAPEO_COLUMNAS.get(col, [col]), default=np.nan)
 
-    # Diagnóstico rápido de montos originales mapeados
     print(f"[{origen}] Filas leídas: {len(df)}")
     print(
         f"[{origen}] SO V > 0: {(a_numero(df['SO V']) > 0).sum()} | "
@@ -264,7 +313,6 @@ def preparar_base(
             f"RNO V > 0: {(a_numero(df['RNO V']) > 0).sum()}"
         )
 
-    # Limpieza de textos clave
     for col_txt in (
         "SO",
         "Pedido",
@@ -284,16 +332,24 @@ def preparar_base(
     ):
         df[col_txt] = normalizar_texto(df[col_txt])
 
-    # Exclusión de almacenes configurados
     if almacenes_excluidos and "Almacén" in df.columns:
         alm_upper = df["Almacén"].str.upper()
         df = df[~alm_upper.isin(almacenes_excluidos)].copy()
 
-    # Fechas
-    for col_fec in ("Entrega", "Fecha PO", "Fecha Entrega PO", "Fecha Modificación PO"):
+    for col_fec in COLUMNAS_FECHAS:
         df[col_fec] = a_fecha(df[col_fec])
 
-    # Cantidades y montos base
+    # Cálculos base de Lead Time (en días, usando fechas de creación)
+    df["Lead_Time_SO_SOE_dias"] = calcular_lead_time_dias(
+        df["Fecha Creacion SO"], df["Fecha Creacion SOE"]
+    )
+    df["Lead_Time_SO_PO_dias"] = calcular_lead_time_dias(
+        df["Fecha Creacion SO"], df["Fecha Creacion PO"]
+    )
+    df["Lead_Time_PO_RN_dias"] = calcular_lead_time_dias(
+        df["Fecha Creacion PO"], df["Fecha Creacion RN"]
+    )
+
     df["SO_q"] = a_numero(df["SO Q"], 0.0)
     df["SO"] = a_numero(df["SO V"], 0.0)
 
@@ -301,19 +357,25 @@ def preparar_base(
     df["RN"] = a_numero(df["RN V"], 0.0)
 
     if es_bi:
-        df["OF"] = ""
-        df["RNO"] = ""
         df["OF_q"] = np.nan
         df["OF"] = np.nan
         df["RNO_q"] = np.nan
         df["RNO"] = np.nan
+        df["Lead_Time_RN_OF_dias"] = np.nan
+        df["Lead_Time_OF_RNO_dias"] = np.nan
     else:
         df["OF_q"] = a_numero(df["OF Q"], 0.0)
         df["OF"] = a_numero(df["OF V"], 0.0)
         df["RNO_q"] = a_numero(df["RNO Q"], 0.0)
         df["RNO"] = a_numero(df["RNO V"], 0.0)
 
-        # Prorrateo proporcional de RNO por OF dentro de cada PO + Material (cuando OF > 0)
+        df["Lead_Time_RN_OF_dias"] = calcular_lead_time_dias(
+            df["Fecha Creacion RN"], df["Fecha Creacion OF"]
+        )
+        df["Lead_Time_OF_RNO_dias"] = calcular_lead_time_dias(
+            df["Fecha Creacion OF"], df["Fecha Creacion RNO"]
+        )
+
         tiene_rno = (df["RNO"] != 0) | (df["RNO_q"] != 0)
         if tiene_rno.any():
             grp_cols = ["PO", "Material"]
@@ -355,7 +417,6 @@ def preparar_base(
                     df["RNO_q"],
                 )
 
-    # Topes por línea (*_c y *_qc)
     so_pos = np.maximum(df["SO"], 0.0)
     so_q_pos = np.maximum(df["SO_q"], 0.0)
 
@@ -380,7 +441,6 @@ def preparar_base(
         df["RNO_c"] = np.minimum(np.maximum(df["RNO"], 0.0), of_c_pos)
         df["RNO_qc"] = np.minimum(np.maximum(df["RNO_q"], 0.0), of_qc_pos)
 
-    # Columna Mes a partir de Entrega (o Fecha PO si Entrega está vacía)
     fecha_ref = df["Entrega"].fillna(df["Fecha PO"])
     df["Mes"] = fecha_ref.dt.to_period("M").dt.to_timestamp()
     df["Origen"] = origen
@@ -413,6 +473,21 @@ def construir_tablas_pbi(
         "Origen",
         "Mes",
         "Entrega",
+        "Fecha Entrega SO",
+        "Fecha Entrega PO",
+        "Fecha Creacion SO",
+        "Fecha Creacion SOE",
+        "Fecha Creacion PO",
+        "Fecha Creacion RN",
+        "Fecha Creacion OF",
+        "Fecha Creacion RNO",
+        "Fecha Validacion OF",
+        "Fecha Validacion RNO",
+        "Lead_Time_SO_SOE_dias",
+        "Lead_Time_SO_PO_dias",
+        "Lead_Time_PO_RN_dias",
+        "Lead_Time_RN_OF_dias",
+        "Lead_Time_OF_RNO_dias",
         "SO",
         "Pedido",
         "SO Site",
@@ -425,7 +500,6 @@ def construir_tablas_pbi(
         "PO",
         "Estado PO",
         "Fecha PO",
-        "Fecha Entrega PO",
         "Fecha Modificación PO",
         "Modificado por",
         "RN",
