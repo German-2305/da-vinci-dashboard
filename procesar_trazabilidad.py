@@ -40,7 +40,7 @@ REPORTE_FINAL_BASE = OUTPUT_DIR / "Resumen_Trazabilidad_Final.xlsx"
 REPORTE_FINAL_BI = OUTPUT_DIR / "Resumen_Trazabilidad_BI_Final.xlsx"
 
 # Enlace directo de descarga de tu OneDrive/SharePoint
-URL_ONEDRIVE = "https://newrestgroup-my.sharepoint.com/:x:/g/personal/almacen_lima5_newrest_eu/IQAsGUutlPoUT5ZHu5ON89N4AVdxJO1EDGSUeuQQXIPFACU?e=EkMiXE&download=1"
+URL_ONEDRIVE = "https://newrestgroup-my.sharepoint.com/:x:/g/personal/almacen_lima5_newrest_eu/IQAsGUutlPoUT5ZHu5ON89N4AaS13y7tUIeFXyhFn29QAZ4?e=xo7gKE"
 
 # ======================================================
 # DESCARGA AUTOMÁTICA EN LA CARPETA DATA
