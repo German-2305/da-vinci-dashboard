@@ -17,6 +17,7 @@ Aplica:
 - Prorrateo proporcional de RNO por OF en Sitios Remotos
 - Topes (*_c y *_qc) por línea y consolidación a nivel de ítem de PO y PO
 - Clasificación de POs e ítems: Atendido, Atendido parcial, Pendiente y Vencidas
+- Inclusión de SOE Site en líneas, ítems de PO y POs para el filtro Almacén en Power BI
 - Generación de tabla de metadatos de corte (incluyendo POs en plazo por origen)
 """
 
@@ -135,6 +136,7 @@ COLUMNAS_BI_PERMITIDAS: set[str] = {
     "Entrega",
     "Pedido",
     "SO Site",
+    "SOE Site",
     "SO Number",
     "SO Validation Date",
     "SO Sub Group Name",
@@ -170,8 +172,14 @@ MAPEO_COLUMNAS: dict[str, list[str]] = {
     "SO Site": ["SO Site"],
     "SO Number": ["SO Number", "SO"],
     "SO Validation Date": ["SO Validation Date"],
-    "SO Sub Group Name": ["SO Sub Group Name", "PO Sub Group Name", "RN Sub Group Name", "OF Sub Group Name", "RNO Sub Group Name"],
-    "SOE Site": ["SOE Site"],
+    "SO Sub Group Name": [
+        "SO Sub Group Name",
+        "PO Sub Group Name",
+        "RN Sub Group Name",
+        "OF Sub Group Name",
+        "RNO Sub Group Name",
+    ],
+    "SOE Site": ["SOE Site", "SOE_SITE", "SOE Location"],
     "SOE Validation Date": ["SOE Validation Date"],
     "SOE Quantity": ["SOE Quantity"],
     "SOE Total Price": ["SOE Total Price"],
@@ -622,6 +630,7 @@ def construir_tablas_pbi(
                 "Proveedor",
                 "Almacén",
                 "SO Site",
+                "SOE Site",
                 "Fecha PO",
                 "Fecha Entrega PO",
                 "Estado PO",
@@ -642,6 +651,7 @@ def construir_tablas_pbi(
                     "Proveedor": "first",
                     "Almacén": "first",
                     "SO Site": "first",
+                    "SOE Site": "first",
                     "Fecha PO": "min",
                     "Fecha Entrega PO": "max",
                     "Estado PO": "first",
@@ -666,6 +676,7 @@ def construir_tablas_pbi(
                 "Proveedor",
                 "Almacén",
                 "SO Site",
+                "SOE Site",
                 "Fecha PO",
                 "Fecha Entrega PO",
                 "Estado PO",
@@ -686,6 +697,7 @@ def construir_tablas_pbi(
                     "Proveedor": "first",
                     "Almacén": "first",
                     "SO Site": "first",
+                    "SOE Site": "first",
                     "Fecha PO": "min",
                     "Fecha Entrega PO": "max",
                     "Estado PO": "first",
