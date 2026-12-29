@@ -4,6 +4,7 @@ Pipeline robusto en Python para Power BI (sin Power Query):
 - Alimenta desde TRAZABILIDAD_BASE.xlsx (Sitios Remotos) y Trazabilidad base BI.xlsx (B&I)
 - Mantiene descarga local/GitHub Releases y carpeta de salida PBI_UNIFICADO
 - Blindaje de filtro madre (Origen: 'Sitios Remotos' | 'B&I'), auditoría SOE, topes y dimensiones
+- Agrega dim_so_site.csv y dim_soe_site.csv (dim_soe_site restringida a Sitios Remotos; B&I no tiene SOE)
 """
 
 from __future__ import annotations
@@ -150,8 +151,12 @@ def obtener_excel_entrada(
 def normalizar_texto(serie: pd.Series) -> pd.Series:
     return (
         serie.fillna("").astype(str).str.strip()
-        .replace({"nan": "", "None": "", "NaT": "", "nat": ""})
+        .replace({"nan": "", "None": "", "NaT": "", "nat": "", "NAN": "", "NONE": "", "NULL": "", "<NA>": ""})
     )
+
+
+def normalizar_codigo_site(serie: pd.Series) -> pd.Series:
+    return normalizar_texto(serie).str.upper()
 
 
 def a_numero(serie: pd.Series, default: float | None = 0.0) -> pd.Series:
@@ -222,12 +227,16 @@ def preparar_base(ruta_xlsx: Path, origen: str, almacenes_excluidos: set[str], e
         )
 
     for col_txt in (
-        "SO", "SO Number", "SO Sub Group Name", "SOE Site", "PO Packing Unit",
-        "RN Delivery Order Number", "Pedido", "SO Site", "Material", "Material desc.",
+        "SO", "SO Number", "SO Sub Group Name", "PO Packing Unit",
+        "RN Delivery Order Number", "Pedido", "Material", "Material desc.",
         "Familia", "Grupo", "Proveedor", "Almacén", "PO", "Estado PO",
         "Modificado por", "RN", "OF", "RNO",
     ):
         df[col_txt] = normalizar_texto(df[col_txt])
+
+    df["SO Site"] = normalizar_codigo_site(df["SO Site"])
+    # B&I no tiene etapa SOE; se fuerza vacío para evitar contaminación o cruces inválidos
+    df["SOE Site"] = "" if es_bi else normalizar_codigo_site(df["SOE Site"])
 
     df["ITEM_ID"] = df["Material"]
 
@@ -407,8 +416,25 @@ def construir_tablas_pbi(df_lineas: pd.DataFrame, fecha_corte: datetime):
     dim_operacion = pd.DataFrame({
         "Origen": ["Sitios Remotos", "B&I"],
         "Etapas_Activas": ["SO-SOE-PO-RN-OF-RNO", "SO-PO-RN"],
+        "Aplica_SOE": [True, False],
         "Aplica_OF_RNO": [True, False],
     })
+
+    # Dimensiones dedicadas para segmentadores
+    dim_so_site = (
+        df_lineas[df_lineas["SO Site"] != ""][["SO Site"]]
+        .drop_duplicates(subset=["SO Site"])
+        .sort_values("SO Site")
+        .reset_index(drop=True)
+    )
+    # Restringida estrictamente a Sitios Remotos porque B&I no tiene etapa SOE
+    mask_rem_soe = (df_lineas["Origen"] == "Sitios Remotos") & (df_lineas["SOE Site"] != "")
+    dim_soe_site = (
+        df_lineas.loc[mask_rem_soe, ["SOE Site"]]
+        .drop_duplicates(subset=["SOE Site"])
+        .sort_values("SOE Site")
+        .reset_index(drop=True)
+    )
 
     def contar_en_plazo(origen_val: str) -> int:
         sub = pos_out[pos_out["Origen"] == origen_val]
@@ -432,7 +458,10 @@ def construir_tablas_pbi(df_lineas: pd.DataFrame, fecha_corte: datetime):
         "pos_en_plazo_bi": contar_en_plazo("B&I"),
     }])
 
-    return lineas_out, items_out, pos_out, meta_out, dim_item, dim_proveedor, dim_operacion
+    return (
+        lineas_out, items_out, pos_out, meta_out,
+        dim_item, dim_proveedor, dim_operacion, dim_so_site, dim_soe_site,
+    )
 
 
 def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
@@ -464,9 +493,10 @@ def main(argv: Iterable[str] | None = None) -> int:
     fecha_corte = detectar_fecha_corte(df_remotos, df_bi)
     df_unificado = pd.concat([df_remotos, df_bi], ignore_index=True)
 
-    lineas_out, items_out, pos_out, meta_out, dim_item, dim_proveedor, dim_operacion = construir_tablas_pbi(
-        df_unificado, fecha_corte
-    )
+    (
+        lineas_out, items_out, pos_out, meta_out,
+        dim_item, dim_proveedor, dim_operacion, dim_so_site, dim_soe_site,
+    ) = construir_tablas_pbi(df_unificado, fecha_corte)
 
     lineas_out.to_csv(salida_dir / "lineas_unificadas.csv", index=False, encoding="utf-8-sig")
     items_out.to_csv(salida_dir / "items_po_unificados.csv", index=False, encoding="utf-8-sig")
@@ -475,6 +505,8 @@ def main(argv: Iterable[str] | None = None) -> int:
     dim_item.to_csv(salida_dir / "dim_item.csv", index=False, encoding="utf-8-sig")
     dim_proveedor.to_csv(salida_dir / "dim_proveedor.csv", index=False, encoding="utf-8-sig")
     dim_operacion.to_csv(salida_dir / "dim_operacion.csv", index=False, encoding="utf-8-sig")
+    dim_so_site.to_csv(salida_dir / "dim_so_site.csv", index=False, encoding="utf-8-sig")
+    dim_soe_site.to_csv(salida_dir / "dim_soe_site.csv", index=False, encoding="utf-8-sig")
 
     print(f"Listo. CSVs guardados en: {salida_dir.resolve()}")
     return 0
