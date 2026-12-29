@@ -76,5 +76,7 @@ jobs:
             PBI_UNIFICADO/dim_item.csv
             PBI_UNIFICADO/dim_proveedor.csv
             PBI_UNIFICADO/dim_operacion.csv
+            PBI_UNIFICADO/dim_so_site.csv
+            PBI_UNIFICADO/dim_soe_site.csv
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
